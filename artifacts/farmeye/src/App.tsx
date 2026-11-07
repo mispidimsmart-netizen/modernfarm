@@ -73,6 +73,7 @@ const MembersPage = lazyRetry(() => import("./pages/MembersPage"));
 const SentryTestPage = lazyRetry(() => import("./pages/SentryTestPage"));
 const PinMapPage = lazyRetry(() => import("./pages/PinMapPage"));
 const PublicTracePage = lazyRetry(() => import("./pages/PublicTracePage"));
+const DemoPage = lazyRetry(() => import("./pages/DemoPage"));
 const OAuthConsentPage = lazyRetry(() => import("./pages/OAuthConsentPage"));
 import { GlobalActionFAB } from "./components/GlobalActionFAB";
 import { OperationsHealthStrip } from "./components/dashboard/OperationsHealthStrip";
@@ -166,7 +167,7 @@ function GlobalBatchEditQueue() {
 }
 
 // Hide global chrome (BottomNav, FAB, OperationsHealthStrip, etc.) on kiosk routes.
-const KIOSK_ROUTES = ['/worker'];
+const KIOSK_ROUTES = ['/worker', '/demo'];
 function KioskGate({ children }: { children: React.ReactNode }) {
   const { pathname } = useLocation();
   if (KIOSK_ROUTES.some(r => pathname === r || pathname.startsWith(r + '/'))) return null;
@@ -190,6 +191,7 @@ function AppRoutes() {
         />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         {/* Public transparency pages — no auth required */}
+        <Route path="/demo" element={<DemoPage />} />
         <Route path="/status" element={<StatusPage />} />
         <Route path="/security" element={<SecurityReportPage />} />
         {/* Sentry verification — public, no auth required for testing */}

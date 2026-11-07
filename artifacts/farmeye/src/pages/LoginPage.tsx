@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { AuthFooter, AuthHeader } from '@/components/auth/AuthPrimitives';
 import { LoginForm } from '@/components/auth/LoginForm';
 import { SignupForm } from '@/components/auth/SignupForm';
+import { Link } from 'react-router-dom';
 import { safeNextPath } from '@/lib/authFormUtils';
 
 export function LoginPage() {
@@ -26,6 +27,10 @@ export function LoginPage() {
             className="relative z-10 flex flex-1 flex-col bg-background px-4 sm:px-6 pb-6 pt-5 gap-5">
 
             <LoginForm nextPath={nextPath} />
+
+            <Link to="/demo" className="block rounded-xl border border-primary/40 bg-primary/5 py-3 text-center text-sm font-semibold text-primary">
+              লাইভ ডেমো দেখুন (লগইন ছাড়া)
+            </Link>
 
             <div className="mt-6 pt-4 border-t border-border/40">
               <AuthFooter isSignUp={false} onToggle={toggleSignUp} />
