@@ -155,6 +155,13 @@
       "when": 1790098436403,
       "tag": "0021_device_health_last_seen_no_default",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1794737504379,
+      "tag": "0022_restrict_phase_c_roadmap_read",
+      "breakpoints": true
     }
   ]
 }
