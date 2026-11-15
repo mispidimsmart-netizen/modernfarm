@@ -16,7 +16,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { useSafetyStatus } from '@/hooks/useSafetyStatus';
 import useSmartAlerts from '@/hooks/useSmartAlerts';
-import { useRealtimeSensorData } from '@/hooks/useRealtimeSensorData';
+import { useFarmHealthScore } from '@/hooks/useFarmHealthScore';
 import { AlertTriangle, ShieldCheck, ShieldAlert, WifiOff, Activity } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -39,23 +39,6 @@ const TONES: Record<StripTone, ToneConfig> = {
   offline:   { bg: 'bg-slate-500',     text: 'text-white', Icon: WifiOff,      label: { bn: 'অফলাইন',           en: 'Offline' } },
 };
 
-function calcHealthScore(opts: {
-  hasFreshData: boolean;
-  systemState: string | undefined;
-  critical: number;
-  warning: number;
-}): number {
-  let score = 100;
-  if (!opts.hasFreshData) score -= 25;
-  if (opts.systemState === 'WARNING') score -= 10;
-  if (opts.systemState === 'DANGER') score -= 25;
-  if (opts.systemState === 'EMERGENCY' || opts.systemState === 'SURVIVAL') score -= 50;
-  if (opts.systemState === 'SENSOR_FAIL') score -= 20;
-  score -= Math.min(40, opts.critical * 15);
-  score -= Math.min(20, opts.warning * 4);
-  return Math.max(0, Math.min(100, score));
-}
-
 function OperationsHealthStripInner() {
   const auth = useAuth();
   const location = useLocation();
@@ -64,7 +47,8 @@ function OperationsHealthStripInner() {
   // Always call hooks (rules of hooks); we gate rendering below.
   const { status: safety } = useSafetyStatus();
   const smart = useSmartAlerts();
-  const { hasRealData } = useRealtimeSensorData();
+  const { score: farmScore, hasRealData, isDeviceOnline } = useFarmHealthScore();
+  const live = hasRealData && isDeviceOnline;
 
   const counts = useMemo(() => ({
     critical: smart?.alertCounts?.danger ?? 0,
@@ -72,23 +56,15 @@ function OperationsHealthStripInner() {
   }), [smart?.alertCounts?.danger, smart?.alertCounts?.warning]);
 
   const tone: StripTone = useMemo(() => {
-    if (!hasRealData) return 'offline';
+    if (!live) return 'offline';
     const s = safety?.system_state;
     if (s === 'EMERGENCY' || s === 'SURVIVAL') return 'emergency';
-    if (counts.critical > 0 || s === 'DANGER') return 'danger';
-    if (counts.warning > 0 || s === 'WARNING' || s === 'SENSOR_FAIL') return 'warn';
+    if (counts.critical > 0 || s === 'DANGER' || farmScore < 50) return 'danger';
+    if (counts.warning > 0 || s === 'WARNING' || s === 'SENSOR_FAIL' || farmScore < 75) return 'warn';
     return 'ok';
-  }, [hasRealData, safety?.system_state, counts]);
+  }, [live, safety?.system_state, counts, farmScore]);
 
-  const score = useMemo(
-    () => calcHealthScore({
-      hasFreshData: hasRealData,
-      systemState: safety?.system_state,
-      critical: counts.critical,
-      warning: counts.warning,
-    }),
-    [hasRealData, safety?.system_state, counts]
-  );
+  const score = live ? farmScore : null;
 
   // Gate AFTER hooks
   if (!auth?.user) return null;
@@ -113,7 +89,7 @@ function OperationsHealthStripInner() {
       <div className="flex items-center gap-1.5 min-w-0">
         <Icon className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">
-          {cfg.label[lang]} · {lang === 'bn' ? 'স্কোর' : 'Score'} {score}
+          {cfg.label[lang]}{score !== null ? <> · {lang === 'bn' ? 'স্কোর' : 'Score'} {score}</> : null}
         </span>
       </div>
       <div className="flex items-center gap-2 shrink-0">
@@ -130,7 +106,7 @@ function OperationsHealthStripInner() {
         )}
         <span className="inline-flex items-center gap-1 opacity-90">
           <Activity className="h-3 w-3" />
-          {hasRealData ? (lang === 'bn' ? 'লাইভ' : 'LIVE') : (lang === 'bn' ? 'বাসি' : 'STALE')}
+          {live ? (lang === 'bn' ? 'লাইভ' : 'LIVE') : (lang === 'bn' ? 'সংযোগ বিচ্ছিন্ন' : 'DISCONNECTED')}
         </span>
       </div>
     </button>
