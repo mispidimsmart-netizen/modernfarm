@@ -2,10 +2,6 @@ import { memo, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Activity, TrendingUp, TrendingDown, Minus, Sparkles, AlertTriangle } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { useRealtimeSensorData, useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
-import { useFarmSettings } from '@/hooks/useFarmData';
-import { useWeatherCache } from '@/hooks/useWeather';
-import { useSensorValidation } from '@/hooks/useSensorValidation';
 import { useFarmHealthScore } from '@/hooks/useFarmHealthScore';
 import { Card, CardContent } from '@/components/ui/card';
 
