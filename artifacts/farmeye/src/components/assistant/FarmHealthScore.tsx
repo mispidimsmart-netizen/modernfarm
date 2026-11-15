@@ -2,10 +2,7 @@ import { memo, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Activity, TrendingUp, TrendingDown, Minus, Sparkles, AlertTriangle } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { useRealtimeSensorData, useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
-import { useFarmSettings } from '@/hooks/useFarmData';
-import { useWeatherCache } from '@/hooks/useWeather';
-import { useSensorValidation } from '@/hooks/useSensorValidation';
+import { useFarmHealthScore } from '@/hooks/useFarmHealthScore';
 import { Card, CardContent } from '@/components/ui/card';
 
 interface ScoreBreakdown {
@@ -18,93 +15,7 @@ interface ScoreBreakdown {
 
 function FarmHealthScoreImpl() {
   const { language } = useAuth();
-  const { sensorData, isConnected, hasRealData } = useRealtimeSensorData();
-  const { status: deviceStatus } = useRealtimeDeviceStatus();
-  const { data: settings } = useFarmSettings();
-  const { data: weather } = useWeatherCache();
-  const { issues: sensorIssues } = useSensorValidation(sensorData);
-
-  // Calculate score 0-100
-  const { score, breakdown, trend, label } = useMemo(() => {
-    // No fresh sensor data → don't fabricate a score; show neutral "unknown".
-    if (!hasRealData) {
-      return {
-        score: 0,
-        breakdown: { temperature: 0, humidity: 0, ammonia: 0, sensors: 0, devices: 0 },
-        trend: 'stable' as const,
-        label: { bn: 'সেন্সর ডেটা নেই 📡', en: 'No sensor data 📡' },
-      };
-    }
-
-    let tempScore = 100;
-    let humScore = 100;
-    let ammoniaScore = 100;
-    let sensorScore = 100;
-    let deviceScore = 100;
-
-    const temp = sensorData.temperature;
-    const hum = sensorData.humidity;
-    const ammonia = sensorData.ammonia;
-
-    // Temperature scoring (ideal: 22-28°C)
-    if (temp < 18 || temp > 35) tempScore = 20;
-    else if (temp < 20 || temp > 32) tempScore = 50;
-    else if (temp < 22 || temp > 30) tempScore = 75;
-    else tempScore = 100;
-
-    // Humidity scoring (ideal: 50-70%)
-    if (hum < 30 || hum > 90) humScore = 20;
-    else if (hum < 40 || hum > 80) humScore = 50;
-    else if (hum < 50 || hum > 70) humScore = 75;
-    else humScore = 100;
-
-    // Ammonia scoring (ideal: < 10 ppm)
-    if (ammonia > 25) ammoniaScore = 10;
-    else if (ammonia > 20) ammoniaScore = 30;
-    else if (ammonia > 15) ammoniaScore = 60;
-    else if (ammonia > 10) ammoniaScore = 80;
-    else ammoniaScore = 100;
-
-    // Sensor health scoring
-    if (sensorIssues.length > 2) sensorScore = 30;
-    else if (sensorIssues.length > 0) sensorScore = 70;
-    else sensorScore = 100;
-
-    // Device connectivity scoring
-    if (!isConnected) deviceScore = 20;
-    else {
-      const activeDevices = [deviceStatus.power, deviceStatus.fan, deviceStatus.light].filter(Boolean).length;
-      deviceScore = activeDevices > 0 ? 100 : 70;
-    }
-
-    // Weighted average
-    const totalScore = Math.round(
-      (tempScore * 0.30) +
-      (humScore * 0.20) +
-      (ammoniaScore * 0.25) +
-      (sensorScore * 0.15) +
-      (deviceScore * 0.10)
-    );
-
-    // Determine trend (simplified - could compare to previous)
-    let scoreTrend: 'up' | 'down' | 'stable' = 'stable';
-    if (totalScore > 80) scoreTrend = 'up';
-    else if (totalScore < 50) scoreTrend = 'down';
-
-    // Label
-    let scoreLabel: { bn: string; en: string };
-    if (totalScore >= 90) scoreLabel = { bn: 'চমৎকার! 🌟', en: 'Excellent! 🌟' };
-    else if (totalScore >= 75) scoreLabel = { bn: 'ভালো 👍', en: 'Good 👍' };
-    else if (totalScore >= 50) scoreLabel = { bn: 'মোটামুটি ⚠️', en: 'Fair ⚠️' };
-    else scoreLabel = { bn: 'সমস্যা আছে 🚨', en: 'Needs Attention 🚨' };
-
-    return {
-      score: totalScore,
-      breakdown: { temperature: tempScore, humidity: humScore, ammonia: ammoniaScore, sensors: sensorScore, devices: deviceScore },
-      trend: scoreTrend,
-      label: scoreLabel,
-    };
-  }, [sensorData, deviceStatus, sensorIssues, isConnected, hasRealData]);
+  const { score, breakdown, trend, label } = useFarmHealthScore();
 
   // Gradient based on score
   const getGradient = () => {
