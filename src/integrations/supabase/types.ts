@@ -69,6 +69,7 @@ export type Database = {
           water_night_spike_enabled: boolean | null
           water_zero_flow_alert: boolean | null
         }
+        ComputedFields: never
         Insert: {
           airflow_early_age_days?: number | null
           airflow_enabled?: boolean | null
@@ -213,6 +214,7 @@ export type Database = {
           target_date: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           actual_label?: string | null
           actual_value?: number | null
@@ -274,6 +276,7 @@ export type Database = {
           threshold_value: number
           triggered_at: string
         }
+        ComputedFields: never
         Insert: {
           acknowledged_at?: string | null
           acknowledged_by?: string | null
@@ -323,6 +326,7 @@ export type Database = {
           whatsapp_enabled: boolean
           whatsapp_number: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           critical_bypass_quiet_hours?: boolean
@@ -386,6 +390,7 @@ export type Database = {
           sent_at: string | null
           status: string
         }
+        ComputedFields: never
         Insert: {
           alert_id: string
           channel: string
@@ -437,7 +442,7 @@ export type Database = {
       }
       alert_rules: {
         Row: {
-          channels: Json
+          channels: NonNullable<Json>
           cooldown_minutes: number
           created_at: string
           created_by: string | null
@@ -452,8 +457,9 @@ export type Database = {
           threshold_value: number | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
-          channels?: Json
+          channels?: NonNullable<Json>
           cooldown_minutes?: number
           created_at?: string
           created_by?: string | null
@@ -469,7 +475,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
-          channels?: Json
+          channels?: NonNullable<Json>
           cooldown_minutes?: number
           created_at?: string
           created_by?: string | null
@@ -514,6 +520,7 @@ export type Database = {
           sustained_since: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           acknowledged?: boolean
           acknowledged_at?: string | null
@@ -597,6 +604,7 @@ export type Database = {
           window_end: string
           window_start: string
         }
+        ComputedFields: never
         Insert: {
           acknowledged?: boolean
           acknowledged_at?: string | null
@@ -653,6 +661,7 @@ export type Database = {
           name: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           action_device: Database["public"]["Enums"]["device_type"]
           action_state: boolean
@@ -701,6 +710,7 @@ export type Database = {
           user_id: string
           value: number
         }
+        ComputedFields: never
         Insert: {
           action: string
           condition: string
@@ -744,6 +754,7 @@ export type Database = {
           public_slug: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           batch_id: string
           batch_kind: string
@@ -787,6 +798,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           actual_end_date?: string | null
           batch_name?: string
@@ -857,6 +869,7 @@ export type Database = {
           quantity_kg: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id: string
           cost_per_kg?: number | null
@@ -910,6 +923,7 @@ export type Database = {
           record_date: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id: string
           cause?: string | null
@@ -964,6 +978,7 @@ export type Database = {
           total_weight_kg: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id: string
           bird_count: number
@@ -1024,6 +1039,7 @@ export type Database = {
           uniformity_percent: number | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           average_weight_grams: number
           batch_id: string
@@ -1081,6 +1097,7 @@ export type Database = {
           total_water_usage: number | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           avg_humidity?: number | null
           avg_temperature?: number | null
@@ -1131,6 +1148,7 @@ export type Database = {
           total_water_usage: number | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           alerts_count?: number | null
           avg_ammonia?: number | null
@@ -1211,6 +1229,7 @@ export type Database = {
           wizard_completed: boolean | null
           wizard_completed_at: string | null
         }
+        ComputedFields: never
         Insert: {
           air_volume_cubic_meters?: number | null
           ammonia_offset_ppm?: number
@@ -1326,6 +1345,7 @@ export type Database = {
           status: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           acked_at?: string | null
           client_request_id?: string | null
@@ -1405,6 +1425,7 @@ export type Database = {
           shed_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           client_request_id?: string | null
           command_type: string
@@ -1476,6 +1497,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           alarm?: boolean
           device_id?: string
@@ -1514,19 +1536,20 @@ export type Database = {
           created_at: string
           device_token_id: string
           farm_id: string | null
-          features: Json
-          gpio_map: Json
+          features: NonNullable<Json>
+          gpio_map: NonNullable<Json>
           id: string
           relay_count: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           board_type?: string
           created_at?: string
           device_token_id: string
           farm_id?: string | null
-          features?: Json
-          gpio_map?: Json
+          features?: NonNullable<Json>
+          gpio_map?: NonNullable<Json>
           id?: string
           relay_count?: number
           updated_at?: string
@@ -1536,8 +1559,8 @@ export type Database = {
           created_at?: string
           device_token_id?: string
           farm_id?: string | null
-          features?: Json
-          gpio_map?: Json
+          features?: NonNullable<Json>
+          gpio_map?: NonNullable<Json>
           id?: string
           relay_count?: number
           updated_at?: string
@@ -1634,6 +1657,7 @@ export type Database = {
           water_zero_flow_minutes: number | null
           wifi_signal_strength: number | null
         }
+        ComputedFields: never
         Insert: {
           ammonia_avg_10?: number | null
           battery_capacity_wh?: number | null
@@ -1830,6 +1854,7 @@ export type Database = {
           total_latency_ms: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           bucket_hour: string
           device_token_id: string
@@ -1878,6 +1903,7 @@ export type Database = {
           role: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           farm_id: string
@@ -1940,6 +1966,7 @@ export type Database = {
           oldest_ts: string | null
           rejected_count: number
         }
+        ComputedFields: never
         Insert: {
           accepted_count?: number
           batch_size: number
@@ -1977,6 +2004,7 @@ export type Database = {
           shed_id: string | null
           used_at: string | null
         }
+        ComputedFields: never
         Insert: {
           code: string
           created_at?: string
@@ -2033,6 +2061,7 @@ export type Database = {
           nonce: string
           used_at: string
         }
+        ComputedFields: never
         Insert: {
           device_token_id: string
           expires_at?: string
@@ -2072,6 +2101,7 @@ export type Database = {
           user_id: string
           wifi_signal_strength: number | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_token_id: string
@@ -2119,6 +2149,7 @@ export type Database = {
           updated_at: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_name: string
@@ -2168,6 +2199,7 @@ export type Database = {
           sensor_type: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           calibration_offset?: number | null
           created_at?: string
@@ -2249,6 +2281,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           age_profile_days?: number | null
           alarm_on?: boolean
@@ -2392,6 +2425,7 @@ export type Database = {
           token: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_name?: string
@@ -2477,6 +2511,7 @@ export type Database = {
           status_code: number | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_token_id?: string | null
@@ -2529,6 +2564,7 @@ export type Database = {
           total_eggs: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id?: string | null
           broken?: number
@@ -2603,6 +2639,7 @@ export type Database = {
           webhook_response: Json | null
           webhook_url: string | null
         }
+        ComputedFields: never
         Insert: {
           actions_taken?: Json | null
           created_at?: string
@@ -2693,6 +2730,7 @@ export type Database = {
           webhook_enabled: boolean | null
           webhook_url: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           farm_id?: string | null
@@ -2742,6 +2780,7 @@ export type Database = {
           id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           batch_id?: string | null
@@ -2797,6 +2836,7 @@ export type Database = {
           user_id: string
           user_role: string | null
         }
+        ComputedFields: never
         Insert: {
           action_category?: string
           action_type: string
@@ -2858,7 +2898,7 @@ export type Database = {
         Row: {
           created_at: string
           farm_id: string
-          forecast_json: Json
+          forecast_json: NonNullable<Json>
           generated_at: string
           horizon_hours: number
           id: string
@@ -2867,10 +2907,11 @@ export type Database = {
           risk_level: string
           summary_bn: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           farm_id: string
-          forecast_json: Json
+          forecast_json: NonNullable<Json>
           generated_at?: string
           horizon_hours?: number
           id?: string
@@ -2882,7 +2923,7 @@ export type Database = {
         Update: {
           created_at?: string
           farm_id?: string
-          forecast_json?: Json
+          forecast_json?: NonNullable<Json>
           generated_at?: string
           horizon_hours?: number
           id?: string
@@ -2902,6 +2943,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           farm_id: string
@@ -2931,7 +2973,7 @@ export type Database = {
       farm_settings: {
         Row: {
           ammonia_max: number
-          authorized_phones: Json
+          authorized_phones: NonNullable<Json>
           automation_mode: string
           created_at: string
           fan_high_temp_min: number
@@ -2963,9 +3005,10 @@ export type Database = {
           weekly_report_email: string | null
           weekly_report_enabled: boolean
         }
+        ComputedFields: never
         Insert: {
           ammonia_max?: number
-          authorized_phones?: Json
+          authorized_phones?: NonNullable<Json>
           automation_mode?: string
           created_at?: string
           fan_high_temp_min?: number
@@ -2999,7 +3042,7 @@ export type Database = {
         }
         Update: {
           ammonia_max?: number
-          authorized_phones?: Json
+          authorized_phones?: NonNullable<Json>
           automation_mode?: string
           created_at?: string
           fan_high_temp_min?: number
@@ -3065,6 +3108,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           current_step?: number
@@ -3140,6 +3184,7 @@ export type Database = {
           updated_at: string
           worker_pin_hash: string | null
         }
+        ComputedFields: never
         Insert: {
           brand_name?: string | null
           created_at?: string
@@ -3198,6 +3243,7 @@ export type Database = {
           quantity_kg: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id?: string | null
           consumption_date?: string
@@ -3243,6 +3289,7 @@ export type Database = {
           unit_price: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           farm_id?: string | null
@@ -3303,6 +3350,7 @@ export type Database = {
           to_version: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           auto_rolled_back?: boolean | null
           board_type?: string | null
@@ -3388,7 +3436,7 @@ export type Database = {
         Row: {
           changelog: string | null
           changelog_bn: string | null
-          compatibility_matrix: Json
+          compatibility_matrix: NonNullable<Json>
           crc32_checksum: string | null
           created_at: string
           created_by: string | null
@@ -3399,8 +3447,8 @@ export type Database = {
           health_gate_min_success_pct: number | null
           id: string
           is_active: boolean
-          max_hardware: Json
-          min_hardware: Json
+          max_hardware: NonNullable<Json>
+          min_hardware: NonNullable<Json>
           min_version_code_required: number | null
           release_channel: string
           require_signature: boolean
@@ -3414,10 +3462,11 @@ export type Database = {
           version: string
           version_code: number
         }
+        ComputedFields: never
         Insert: {
           changelog?: string | null
           changelog_bn?: string | null
-          compatibility_matrix?: Json
+          compatibility_matrix?: NonNullable<Json>
           crc32_checksum?: string | null
           created_at?: string
           created_by?: string | null
@@ -3428,8 +3477,8 @@ export type Database = {
           health_gate_min_success_pct?: number | null
           id?: string
           is_active?: boolean
-          max_hardware?: Json
-          min_hardware?: Json
+          max_hardware?: NonNullable<Json>
+          min_hardware?: NonNullable<Json>
           min_version_code_required?: number | null
           release_channel?: string
           require_signature?: boolean
@@ -3446,7 +3495,7 @@ export type Database = {
         Update: {
           changelog?: string | null
           changelog_bn?: string | null
-          compatibility_matrix?: Json
+          compatibility_matrix?: NonNullable<Json>
           crc32_checksum?: string | null
           created_at?: string
           created_by?: string | null
@@ -3457,8 +3506,8 @@ export type Database = {
           health_gate_min_success_pct?: number | null
           id?: string
           is_active?: boolean
-          max_hardware?: Json
-          min_hardware?: Json
+          max_hardware?: NonNullable<Json>
+          min_hardware?: NonNullable<Json>
           min_version_code_required?: number | null
           release_channel?: string
           require_signature?: boolean
@@ -3500,6 +3549,7 @@ export type Database = {
           target_percentage: number
           total_devices: number
         }
+        ComputedFields: never
         Insert: {
           abort_reason?: string | null
           auto_advance_enabled?: boolean | null
@@ -3555,6 +3605,7 @@ export type Database = {
           notes: string | null
           public_key: string
         }
+        ComputedFields: never
         Insert: {
           algorithm?: string
           created_at?: string
@@ -3591,6 +3642,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           age_weeks?: number
           batch_id?: string | null
@@ -3650,6 +3702,7 @@ export type Database = {
           response_body: string | null
           response_sent: boolean
         }
+        ComputedFields: never
         Insert: {
           authorized?: boolean
           body: string
@@ -3711,6 +3764,7 @@ export type Database = {
           status: string
           to_phone: string
         }
+        ComputedFields: never
         Insert: {
           alert_id?: string | null
           body: string
@@ -3783,6 +3837,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           batch_id?: string | null
@@ -3856,6 +3911,7 @@ export type Database = {
           total_revenue: number | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id: string
           created_at?: string
@@ -3919,6 +3975,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           actual_end_date?: string | null
           age_at_start_weeks?: number | null
@@ -3976,6 +4033,7 @@ export type Database = {
           severity: string
           threshold_days: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           days_remaining: number
@@ -4042,6 +4100,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           broiler_age_auto?: boolean
           broiler_dark_end?: string
@@ -4122,6 +4181,7 @@ export type Database = {
           target_vus: number
           total_requests: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           duration_seconds: number
@@ -4174,6 +4234,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id?: string | null
           created_at?: string
@@ -4232,6 +4293,7 @@ export type Database = {
           usage_date: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           batch_id?: string | null
           birds_treated?: number | null
@@ -4281,6 +4343,7 @@ export type Database = {
           success: boolean
           to_device_id: string | null
         }
+        ComputedFields: never
         Insert: {
           bytes?: number
           created_at?: string
@@ -4359,6 +4422,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           ammonia_max?: number
           bg_color?: string | null
@@ -4434,6 +4498,7 @@ export type Database = {
           shed_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           age_weeks?: number | null
           batch_id?: string | null
@@ -4486,6 +4551,7 @@ export type Database = {
           status: string
           topic: string
         }
+        ComputedFields: never
         Insert: {
           command_id?: string | null
           created_at?: string
@@ -4558,6 +4624,7 @@ export type Database = {
           title: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           acknowledged_at?: string | null
           acknowledged_by?: string | null
@@ -4627,6 +4694,7 @@ export type Database = {
           last_digest_at: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           channel: string
           created_at?: string
@@ -4675,6 +4743,7 @@ export type Database = {
           urgent_sound: boolean | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           critical_push?: boolean | null
@@ -4752,6 +4821,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           escalated_at?: string | null
@@ -4808,6 +4878,7 @@ export type Database = {
           whatsapp_optin_at: string | null
           whatsapp_optin_status: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           critical_bypass_quiet_hours?: boolean
@@ -4865,17 +4936,18 @@ export type Database = {
           created_at: string
           id: string
           operation: string
-          record_data: Json
+          record_data: NonNullable<Json>
           synced: boolean | null
           synced_at: string | null
           table_name: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
           operation: string
-          record_data: Json
+          record_data: NonNullable<Json>
           synced?: boolean | null
           synced_at?: string | null
           table_name: string
@@ -4885,7 +4957,7 @@ export type Database = {
           created_at?: string
           id?: string
           operation?: string
-          record_data?: Json
+          record_data?: NonNullable<Json>
           synced?: boolean | null
           synced_at?: string | null
           table_name?: string
@@ -4906,6 +4978,7 @@ export type Database = {
           id: string
           organization_id: string
         }
+        ComputedFields: never
         Insert: {
           action_type: string
           actor_user_id?: string | null
@@ -4954,6 +5027,7 @@ export type Database = {
           role: Database["public"]["Enums"]["org_role"]
           status: Database["public"]["Enums"]["org_invitation_status"]
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           expires_at?: string
@@ -4998,6 +5072,7 @@ export type Database = {
           role: Database["public"]["Enums"]["org_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -5037,6 +5112,7 @@ export type Database = {
           slug: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -5096,6 +5172,7 @@ export type Database = {
           url: string
           version: string
         }
+        ComputedFields: never
         Insert: {
           board_type?: string | null
           checksum?: string | null
@@ -5166,6 +5243,7 @@ export type Database = {
           passed: boolean
           reason: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           details?: Json | null
@@ -5212,6 +5290,7 @@ export type Database = {
           to_version: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           completed_at?: string | null
           created_at?: string
@@ -5275,6 +5354,7 @@ export type Database = {
           transaction_id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount_bdt: number
           applied_expires_at?: string | null
@@ -5336,6 +5416,7 @@ export type Database = {
           step_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           board_serial?: string | null
           created_at?: string
@@ -5374,6 +5455,7 @@ export type Database = {
           route: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           duration_ms: number
@@ -5415,6 +5497,7 @@ export type Database = {
           updated_at: string
           updated_by: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           detail?: string | null
@@ -5462,6 +5545,7 @@ export type Database = {
           temperature_during: number | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           actions_taken?: string | null
           battery_level?: number | null
@@ -5514,6 +5598,7 @@ export type Database = {
           started_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           alert_sent?: boolean | null
           battery_level_end?: number | null
@@ -5580,6 +5665,7 @@ export type Database = {
           updated_at: string
           user_name: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           blocked_at?: string | null
@@ -5619,6 +5705,7 @@ export type Database = {
           p256dh: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           auth: string
           created_at?: string
@@ -5648,6 +5735,7 @@ export type Database = {
           previous_enabled: boolean | null
           source: string
         }
+        ComputedFields: never
         Insert: {
           changed_at?: string
           changed_by?: string | null
@@ -5723,8 +5811,8 @@ export type Database = {
           safe_mode_until: string | null
           sensor_drift_detected: boolean
           sensor_drift_reason: string | null
-          sensor_issues: Json
-          sensor_state: Json
+          sensor_issues: NonNullable<Json>
+          sensor_state: NonNullable<Json>
           shed_id: string | null
           sprinkler_block_reason: string | null
           sprinkler_safety_blocked: boolean | null
@@ -5740,6 +5828,7 @@ export type Database = {
           worst_case_max_temp: number | null
           worst_case_min_temp: number | null
         }
+        ComputedFields: never
         Insert: {
           actuator_effect_failure?: boolean | null
           actuator_fail_reason?: string | null
@@ -5784,8 +5873,8 @@ export type Database = {
           safe_mode_until?: string | null
           sensor_drift_detected?: boolean
           sensor_drift_reason?: string | null
-          sensor_issues?: Json
-          sensor_state?: Json
+          sensor_issues?: NonNullable<Json>
+          sensor_state?: NonNullable<Json>
           shed_id?: string | null
           sprinkler_block_reason?: string | null
           sprinkler_safety_blocked?: boolean | null
@@ -5845,8 +5934,8 @@ export type Database = {
           safe_mode_until?: string | null
           sensor_drift_detected?: boolean
           sensor_drift_reason?: string | null
-          sensor_issues?: Json
-          sensor_state?: Json
+          sensor_issues?: NonNullable<Json>
+          sensor_state?: NonNullable<Json>
           shed_id?: string | null
           sprinkler_block_reason?: string | null
           sprinkler_safety_blocked?: boolean | null
@@ -5937,6 +6026,7 @@ export type Database = {
           worst_case_max_temp: number | null
           worst_case_min_temp: number | null
         }
+        ComputedFields: never
         Insert: {
           actual_alarm?: boolean
           actual_ceiling_fan?: boolean
@@ -6081,6 +6171,7 @@ export type Database = {
           schedule_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           advisory_type?: string | null
           created_at?: string
@@ -6144,6 +6235,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           custom_interval_days?: number | null
@@ -6216,6 +6308,7 @@ export type Database = {
           user_agent: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           details?: Json | null
@@ -6258,6 +6351,7 @@ export type Database = {
           user_id: string
           water_flow: number | null
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           created_at?: string
@@ -6320,11 +6414,12 @@ export type Database = {
           user_id: string
           water_flow: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           device_id?: string
           farm_id?: string | null
-          hsi?: number | null
+          hsi?: never
           humidity: number
           id?: string
           power_status?: string
@@ -6338,7 +6433,7 @@ export type Database = {
           ammonia?: number
           device_id?: string
           farm_id?: string | null
-          hsi?: number | null
+          hsi?: never
           humidity?: number
           id?: string
           power_status?: string
@@ -6388,6 +6483,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6472,6 +6568,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6541,6 +6638,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6610,6 +6708,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6679,6 +6778,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6748,6 +6848,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6817,6 +6918,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6886,6 +6988,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -6955,6 +7058,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7024,6 +7128,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7093,6 +7198,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7162,6 +7268,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7231,6 +7338,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7300,6 +7408,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7369,6 +7478,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7438,6 +7548,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7507,6 +7618,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7576,6 +7688,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7645,6 +7758,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7714,6 +7828,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7783,6 +7898,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7852,6 +7968,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7921,6 +8038,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -7990,6 +8108,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -8059,6 +8178,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           ammonia: number
           co2_ppm?: number | null
@@ -8119,6 +8239,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           bird_capacity?: number | null
           created_at?: string
@@ -8171,6 +8292,7 @@ export type Database = {
           user_id: string
           water_alerts: boolean
         }
+        ComputedFields: never
         Insert: {
           ammonia_alerts?: boolean
           cooldown_minutes?: number
@@ -8215,6 +8337,7 @@ export type Database = {
           status: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           alert_type: string
           created_at?: string
@@ -8248,6 +8371,7 @@ export type Database = {
           phone_number: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -8273,6 +8397,7 @@ export type Database = {
           id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -8299,6 +8424,7 @@ export type Database = {
           message_sid: string | null
           to_number: string | null
         }
+        ComputedFields: never
         Insert: {
           action?: string | null
           body?: string | null
@@ -8331,6 +8457,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           farm_owner_id: string
@@ -8360,6 +8487,7 @@ export type Database = {
           user_id: string
           water_usage: number
         }
+        ComputedFields: never
         Insert: {
           deviation_percent?: number | null
           id?: string
@@ -8408,6 +8536,7 @@ export type Database = {
           weather_icon: string | null
           wind_speed: number | null
         }
+        ComputedFields: never
         Insert: {
           feels_like?: number | null
           fetched_at?: string
@@ -8451,6 +8580,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           auto_fan_adjustment?: boolean
           created_at?: string
@@ -8495,6 +8625,7 @@ export type Database = {
           status: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           email_sent?: boolean
           error?: string | null
@@ -8534,6 +8665,7 @@ export type Database = {
           used_at: string | null
           used_by: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           expires_at?: string
@@ -8571,6 +8703,7 @@ export type Database = {
           request_count: number | null
           unauthorized: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
       edge_function_stats_24h: {
@@ -8581,6 +8714,7 @@ export type Database = {
           p95_ms: number | null
           request_count: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
       farm_daily_rollup_mv: {
@@ -8598,6 +8732,7 @@ export type Database = {
           total_eggs: number | null
           total_feed_kg: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
       sensor_hourly_rollup_mv: {
@@ -8618,6 +8753,7 @@ export type Database = {
           sample_count: number | null
           shed_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "sensor_readings_farm_id_fkey"
@@ -8643,6 +8779,7 @@ export type Database = {
           user_id: string | null
           user_name: string | null
         }
+        ComputedFields: never
         Insert: {
           phone?: string | null
           role?: never
@@ -8697,8 +8834,11 @@ export type Database = {
         }
         Returns: boolean
       }
-      audit_tenant_isolation: { Args: never; Returns: Json }
-      auto_advance_rollout: { Args: never; Returns: Json }
+      audit_tenant_isolation: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      auto_advance_rollout: { Args: Record<PropertyKey, never>; Returns: Json }
       can_access_farm: {
         Args: { _owner_id: string; _user_id: string }
         Returns: boolean
@@ -8776,18 +8916,39 @@ export type Database = {
         }
         Returns: string
       }
-      cleanup_device_health_metrics: { Args: never; Returns: undefined }
-      cleanup_device_security_artifacts: { Args: never; Returns: undefined }
-      cleanup_edge_request_log: { Args: never; Returns: undefined }
-      cleanup_mqtt_log: { Args: never; Returns: undefined }
-      cleanup_old_audit_logs: { Args: never; Returns: undefined }
-      cleanup_old_restart_logs: { Args: never; Returns: undefined }
-      cleanup_old_security_audit: { Args: never; Returns: undefined }
+      cleanup_device_health_metrics: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_device_security_artifacts: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_edge_request_log: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_mqtt_log: { Args: Record<PropertyKey, never>; Returns: undefined }
+      cleanup_old_audit_logs: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_old_restart_logs: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_old_security_audit: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       cleanup_old_sensor_partitions: {
         Args: { _months_to_keep?: number }
         Returns: Json
       }
-      cleanup_performance_metrics: { Args: never; Returns: undefined }
+      cleanup_performance_metrics: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       cleanup_worker_farm: { Args: { _farm_owner_id: string }; Returns: Json }
       complete_device_command: {
         Args: {
@@ -8837,15 +8998,27 @@ export type Database = {
         Args: { _id: string }
         Returns: undefined
       }
-      ensure_future_sensor_partitions: { Args: never; Returns: undefined }
+      ensure_future_sensor_partitions: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       evaluate_alert_rules: { Args: { _farm_id: string }; Returns: number }
       evaluate_ota_safety_gates: {
         Args: { _device_token_id: string; _firmware_id: string }
         Returns: Json
       }
-      expire_desired_overrides: { Args: never; Returns: number }
-      generate_batch_public_slug: { Args: never; Returns: string }
-      generate_license_expiry_notifications: { Args: never; Returns: Json }
+      expire_desired_overrides: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      generate_batch_public_slug: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      generate_license_expiry_notifications: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       generate_mesh_pairing_code: {
         Args: { _primary_device_token_id: string }
         Returns: Json
@@ -8957,7 +9130,7 @@ export type Database = {
         Returns: number
       }
       get_my_organizations: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           farm_count: number
           id: string
@@ -8974,7 +9147,7 @@ export type Database = {
         }[]
       }
       get_my_pending_invitations: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           created_at: string
           expires_at: string
@@ -9148,7 +9321,7 @@ export type Database = {
         Returns: boolean
       }
       list_active_organizations_for_signup: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           id: string
           name: string
@@ -9219,7 +9392,7 @@ export type Database = {
         }
         Returns: Json
       }
-      ota_hardening_summary: { Args: never; Returns: Json }
+      ota_hardening_summary: { Args: Record<PropertyKey, never>; Returns: Json }
       provision_device_secret: {
         Args: { _device_token_id: string }
         Returns: string
@@ -9296,8 +9469,14 @@ export type Database = {
         Returns: string
       }
       redeem_invitation: { Args: { _code: string }; Returns: Json }
-      refresh_farm_daily_rollup: { Args: never; Returns: undefined }
-      refresh_sensor_hourly_rollup: { Args: never; Returns: undefined }
+      refresh_farm_daily_rollup: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      refresh_sensor_hourly_rollup: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       reject_payment_request: {
         Args: { _reason: string; _request_id: string }
         Returns: boolean
@@ -9326,7 +9505,10 @@ export type Database = {
         Args: { _role: Database["public"]["Enums"]["app_role"] }
         Returns: number
       }
-      scale_readiness_summary: { Args: never; Returns: Json }
+      scale_readiness_summary: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       set_farm_automation_mode: {
         Args: { _farm_id: string; _mode: string }
         Returns: Json
@@ -9400,7 +9582,7 @@ export type Database = {
         Returns: Json
       }
       super_admin_list_deleted_farms: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           created_at: string
           deleted_at: string
@@ -9473,8 +9655,14 @@ export type Database = {
         Args: { _organization_id: string; _reason: string }
         Returns: boolean
       }
-      test_role_sync_invariants: { Args: never; Returns: Json }
-      test_role_write_invariants: { Args: never; Returns: Json }
+      test_role_sync_invariants: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      test_role_write_invariants: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       user_can_access_farm: {
         Args: { _farm_id: string; _user_id: string }
         Returns: boolean
