@@ -162,6 +162,13 @@
       "when": 1794737504379,
       "tag": "0022_restrict_phase_c_roadmap_read",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796395404150,
+      "tag": "0023_harden_super_admin_delete_farm",
+      "breakpoints": true
     }
   ]
 }
