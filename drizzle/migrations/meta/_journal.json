@@ -169,6 +169,13 @@
       "when": 1796395404150,
       "tag": "0023_harden_super_admin_delete_farm",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796807517271,
+      "tag": "0024_static_super_admin_delete_farm",
+      "breakpoints": true
     }
   ]
 }
