@@ -106,10 +106,12 @@ export function useSendDeviceCommand() {
       // the moment the ESP32 comes back online. Prevents "expired" toasts and
       // lost intent while WiFi/power is being restored.
       try {
-        const hq: any = supabase
+        let hq: any = supabase
           .from('device_health')
           .select('is_online,last_seen_at')
           .eq('farm_id', farmId);
+        // Shed-scoped: an online Shed 1 must not mask an offline Shed 2.
+        if (shedId) hq = hq.eq('shed_id', shedId);
         const { data: dh } = await hq
           .order('last_seen_at', { ascending: false })
           .limit(1)

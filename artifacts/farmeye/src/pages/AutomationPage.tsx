@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Plus, Trash2, Zap, ChevronRight, Activity, Clock, WifiOff, Lock } from 'lucide-react';
+import { Plus, Trash2, Zap, ChevronRight, Activity, Clock, WifiOff, Lock, Save, RotateCcw } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
@@ -28,6 +28,15 @@ import { AutomationEngineDashboard } from '@/components/automation/AutomationEng
 import { SetupBlocker } from '@/components/setup/SetupBlocker';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
+import {
+  changedThresholds,
+  draftFromSettings,
+  isThresholdDraftDirty,
+  validateThresholdDraft,
+  THRESHOLD_LIMITS,
+  type ThresholdDraft,
+  type ThresholdField,
+} from '@/lib/thresholdDraft';
 
 type SensorType = Database['public']['Enums']['sensor_type'];
 type OperatorType = Database['public']['Enums']['operator_type'];
@@ -62,6 +71,46 @@ export function AutomationPage() {
     }
     wasOfflineRef.current = !hasRealData;
   }, [hasRealData, queryClient, language]);
+
+  // Threshold edits live in a local draft and are saved only on "Save" —
+  // saving per keystroke wrote half-typed values (3, 0) to the farm settings.
+  const [thresholdDraft, setThresholdDraft] = useState<ThresholdDraft>(() => draftFromSettings(farmSettings));
+  const savedThresholdKey = JSON.stringify(draftFromSettings(farmSettings));
+  const lastSyncedKeyRef = useRef(savedThresholdKey);
+  useEffect(() => {
+    // Re-sync from the saved values when they change (another user, farm
+    // switch, our own save) — but never overwrite an edit in progress.
+    setThresholdDraft((current) => {
+      const untouched = JSON.stringify(current) === lastSyncedKeyRef.current;
+      lastSyncedKeyRef.current = savedThresholdKey;
+      return untouched ? (JSON.parse(savedThresholdKey) as ThresholdDraft) : current;
+    });
+  }, [savedThresholdKey]);
+  // Switching farms always discards the previous farm's unsaved edits.
+  useEffect(() => {
+    setThresholdDraft(JSON.parse(lastSyncedKeyRef.current) as ThresholdDraft);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFarmId]);
+
+  const thresholdErrors = validateThresholdDraft(thresholdDraft, farmSettings);
+  const thresholdsDirty = isThresholdDraftDirty(thresholdDraft, farmSettings);
+  const thresholdsValid = Object.keys(thresholdErrors).length === 0;
+  const setThreshold = (field: ThresholdField, value: string) =>
+    setThresholdDraft((d) => ({ ...d, [field]: value }));
+  const resetThresholds = () => setThresholdDraft(draftFromSettings(farmSettings));
+  const saveThresholds = () => {
+    if (!canChangeHardware || !thresholdsDirty) return;
+    if (!thresholdsValid) {
+      toast.error(language === 'bn' ? 'মানগুলো ঠিক করে আবার চেষ্টা করুন' : 'Fix the highlighted values first');
+      return;
+    }
+    updateSettings.mutate(changedThresholds(thresholdDraft, farmSettings), {
+      onSuccess: () =>
+        toast.success(language === 'bn' ? 'থ্রেশহোল্ড সংরক্ষণ হয়েছে' : 'Thresholds saved'),
+      onError: () =>
+        toast.error(language === 'bn' ? 'সংরক্ষণ করা যায়নি — আবার চেষ্টা করুন' : 'Could not save — please try again'),
+    });
+  };
 
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [newRule, setNewRule] = useState({
@@ -164,51 +213,128 @@ export function AutomationPage() {
                 {language === 'bn' ? 'থ্রেশহোল্ড সেটিংস' : 'Threshold Settings'}
               </h2>
               <div className="space-y-3 rounded-2xl bg-card p-4 shadow-card">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">
-                    {translations.sensors.temperature[language]} (Max)
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="number"
-                      value={farmSettings?.temperature_max ?? 32}
-                      onChange={(e) => updateSettings.mutate({ temperature_max: Number(e.target.value) })}
-                      disabled={!canChangeHardware}
-                      className="h-10 w-20 text-center"
-                    />
-                    <span className="text-sm text-muted-foreground">°C</span>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="threshold-temperature_max" className="text-sm font-medium">
+                      {translations.sensors.temperature[language]} (Max)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="threshold-temperature_max"
+                        type="number"
+                        inputMode="decimal"
+                        min={THRESHOLD_LIMITS.temperature_max.min}
+                        max={THRESHOLD_LIMITS.temperature_max.max}
+                        value={thresholdDraft.temperature_max}
+                        onChange={(e) => setThreshold('temperature_max', e.target.value)}
+                        disabled={!canChangeHardware}
+                        aria-invalid={!!thresholdErrors.temperature_max}
+                        className={cn('h-10 w-20 text-center', thresholdErrors.temperature_max && 'border-destructive focus-visible:ring-destructive')}
+                      />
+                      <span className="w-8 text-sm text-muted-foreground">°C</span>
+                    </div>
                   </div>
+                  {thresholdErrors.temperature_max && (
+                    <p role="alert" className="mt-1 text-right text-xs text-destructive">
+                      {thresholdErrors.temperature_max[language]}
+                    </p>
+                  )}
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">
-                    {translations.sensors.ammonia[language]} (Max)
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="number"
-                      value={farmSettings?.ammonia_max ?? 25}
-                      onChange={(e) => updateSettings.mutate({ ammonia_max: Number(e.target.value) })}
-                      disabled={!canChangeHardware}
-                      className="h-10 w-20 text-center"
-                    />
-                    <span className="text-sm text-muted-foreground">ppm</span>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="threshold-ammonia_max" className="text-sm font-medium">
+                      {translations.sensors.ammonia[language]} (Max)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="threshold-ammonia_max"
+                        type="number"
+                        inputMode="decimal"
+                        min={THRESHOLD_LIMITS.ammonia_max.min}
+                        max={THRESHOLD_LIMITS.ammonia_max.max}
+                        value={thresholdDraft.ammonia_max}
+                        onChange={(e) => setThreshold('ammonia_max', e.target.value)}
+                        disabled={!canChangeHardware}
+                        aria-invalid={!!thresholdErrors.ammonia_max}
+                        className={cn('h-10 w-20 text-center', thresholdErrors.ammonia_max && 'border-destructive focus-visible:ring-destructive')}
+                      />
+                      <span className="w-8 text-sm text-muted-foreground">ppm</span>
+                    </div>
                   </div>
+                  {thresholdErrors.ammonia_max && (
+                    <p role="alert" className="mt-1 text-right text-xs text-destructive">
+                      {thresholdErrors.ammonia_max[language]}
+                    </p>
+                  )}
                 </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium">
-                    {translations.sensors.humidity[language]} (Max)
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="number"
-                      value={farmSettings?.humidity_max ?? 80}
-                      onChange={(e) => updateSettings.mutate({ humidity_max: Number(e.target.value) })}
-                      disabled={!canChangeHardware}
-                      className="h-10 w-20 text-center"
-                    />
-                    <span className="text-sm text-muted-foreground">%</span>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="threshold-humidity_max" className="text-sm font-medium">
+                      {translations.sensors.humidity[language]} (Max)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="threshold-humidity_max"
+                        type="number"
+                        inputMode="decimal"
+                        min={THRESHOLD_LIMITS.humidity_max.min}
+                        max={THRESHOLD_LIMITS.humidity_max.max}
+                        value={thresholdDraft.humidity_max}
+                        onChange={(e) => setThreshold('humidity_max', e.target.value)}
+                        disabled={!canChangeHardware}
+                        aria-invalid={!!thresholdErrors.humidity_max}
+                        className={cn('h-10 w-20 text-center', thresholdErrors.humidity_max && 'border-destructive focus-visible:ring-destructive')}
+                      />
+                      <span className="w-8 text-sm text-muted-foreground">%</span>
+                    </div>
                   </div>
+                  {thresholdErrors.humidity_max && (
+                    <p role="alert" className="mt-1 text-right text-xs text-destructive">
+                      {thresholdErrors.humidity_max[language]}
+                    </p>
+                  )}
                 </div>
+                {canChangeHardware && (
+                  <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-3">
+                    <span
+                      className={cn(
+                        'text-xs',
+                        thresholdsDirty ? 'font-medium text-status-warning' : 'text-muted-foreground',
+                      )}
+                    >
+                      {thresholdsDirty
+                        ? (language === 'bn' ? '● পরিবর্তন সংরক্ষণ করা হয়নি' : '● Unsaved changes')
+                        : (language === 'bn' ? 'সব পরিবর্তন সংরক্ষিত' : 'All changes saved')}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {thresholdsDirty && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={resetThresholds}
+                          disabled={updateSettings.isPending}
+                          className="gap-1.5"
+                        >
+                          <RotateCcw className="h-4 w-4" />
+                          {language === 'bn' ? 'বাতিল' : 'Reset'}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={saveThresholds}
+                        disabled={!thresholdsDirty || !thresholdsValid || updateSettings.isPending}
+                        className="gap-1.5"
+                      >
+                        <Save className="h-4 w-4" />
+                        {updateSettings.isPending
+                          ? (language === 'bn' ? 'সংরক্ষণ হচ্ছে…' : 'Saving…')
+                          : (language === 'bn' ? 'সংরক্ষণ করুন' : 'Save')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             </motion.div>
 

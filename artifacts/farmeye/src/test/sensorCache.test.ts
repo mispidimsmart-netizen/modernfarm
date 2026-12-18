@@ -18,10 +18,23 @@ const reading = (over: Partial<Record<string, unknown>> = {}) => ({
 }) as never;
 
 describe('sensorCacheKey', () => {
-  it('namespaces per user and returns null without a user', () => {
-    expect(sensorCacheKey('u1')).toBe(`${SENSOR_CACHE_KEY_PREFIX}u1`);
-    expect(sensorCacheKey(null)).toBeNull();
+  it('namespaces per user + farm + shed and returns null without a user', () => {
+    expect(sensorCacheKey('u1', 'f1', 's1')).toBe(`${SENSOR_CACHE_KEY_PREFIX}u1::f1::s1`);
+    expect(sensorCacheKey('u1', 'f1')).toBe(`${SENSOR_CACHE_KEY_PREFIX}u1::f1::all`);
+    expect(sensorCacheKey('u1', 'f1', null)).toBe(`${SENSOR_CACHE_KEY_PREFIX}u1::f1::all`);
+    expect(sensorCacheKey(null, 'f1', 's1')).toBeNull();
     expect(sensorCacheKey(undefined)).toBeNull();
+  });
+
+  it('never shares a cache entry between farms or sheds', () => {
+    const keys = new Set([
+      sensorCacheKey('u1', 'f1', 's1'),
+      sensorCacheKey('u1', 'f1', 's2'),
+      sensorCacheKey('u1', 'f2', 's1'),
+      sensorCacheKey('u1', 'f1'),
+      sensorCacheKey('u2', 'f1', 's1'),
+    ]);
+    expect(keys.size).toBe(5);
   });
 });
 

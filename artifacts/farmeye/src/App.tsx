@@ -10,6 +10,8 @@ import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ShedProvider } from "./hooks/useSheds";
 import { FarmProvider } from "./context/FarmContext";
 import { OfflineIndicator } from "./components/OfflineIndicator";
+import { LazyLoadFallback } from "./components/LazyLoadFallback";
+import { clearReloadGuard, decideLazyFailure, hasReloadedOnce, markReloaded } from "./lib/lazyReload";
 import { OfflineMutationBadge } from "./components/OfflineMutationBadge";
 import { DeviceOnlineSyncMount } from "./components/DeviceOnlineSyncMount";
 import { PWAUpdateBanner } from "./components/pwa/PWAUpdateBanner";
@@ -21,22 +23,39 @@ import { useDeviceOnlineToasts } from "./hooks/useDeviceOnlineToasts";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { SentryUserSync } from "./components/SentryUserSync";
 
-// Retry wrapper for lazy imports (handles stale cache / failed fetches)
+// Retry wrapper for lazy imports (handles stale cache / failed fetches).
+// After the retries: reload ONCE when online (fresh assets after a deploy);
+// when offline — or when that reload already failed — render a retry screen
+// instead. Reloading without a network would loop forever.
 function lazyRetry<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
   retries = 2
 ): React.LazyExoticComponent<T> {
+  const fallback = (offline: boolean) =>
+    ({ default: (() => <LazyLoadFallback offline={offline} />) as unknown as T });
   const load = (remaining: number): Promise<{ default: T }> =>
-    factory().catch((err) => {
-      if (remaining > 0) {
-        return new Promise<{ default: T }>((resolve) => {
-          setTimeout(() => resolve(load(remaining - 1)), 500);
+    factory()
+      .then((mod) => {
+        clearReloadGuard();
+        return mod;
+      })
+      .catch((err) => {
+        if (remaining > 0) {
+          return new Promise<{ default: T }>((resolve) => {
+            setTimeout(() => resolve(load(remaining - 1)), 500);
+          });
+        }
+        const action = decideLazyFailure({
+          online: typeof navigator === 'undefined' ? true : navigator.onLine,
+          alreadyReloaded: hasReloadedOnce(),
         });
-      }
-      // Final fallback: reload page to get fresh assets
-      window.location.reload();
-      throw err;
-    });
+        if (action === 'reload') {
+          markReloaded();
+          window.location.reload();
+          throw err;
+        }
+        return fallback(action === 'offline');
+      });
   return lazy(() => load(retries));
 }
 

@@ -147,3 +147,24 @@ describe('Full 2×2 device-command matrix (fan under heat stress)', () => {
     });
   }
 });
+
+describe('evaluateSafetyLock agrees with isDeviceSafetyLocked in MANUAL', () => {
+  it('neither ever reports a lock in MANUAL mode', async () => {
+    const { evaluateSafetyLock } = await import('@/lib/deviceSafetyLock');
+    const { isDeviceSafetyLocked } = await import('@/lib/controlModeGating');
+    for (const engine of [true, false]) {
+      expect(
+        evaluateSafetyLock({
+          deviceKey: 'fan', temperature: 45, ammonia: 90, tempMax: 32, ammoniaMax: 25,
+          engineEnabled: engine, mode: 'MANUAL',
+        }).isSafetyLocked,
+      ).toBe(false);
+      expect(
+        isDeviceSafetyLocked('fan', {
+          mode: 'MANUAL', safetyEngineEnabled: engine,
+          temperature: 45, ammonia: 90, temperatureMax: 32, ammoniaMax: 25,
+        }),
+      ).toBe(false);
+    }
+  });
+});

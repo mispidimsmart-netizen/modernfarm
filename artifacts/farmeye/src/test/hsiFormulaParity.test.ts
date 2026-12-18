@@ -91,3 +91,15 @@ describe('HSI formula parity (firmware ↔ cloud ↔ app)', () => {
     }
   });
 });
+
+describe('HSI default thresholds match the cloud bands and V8 firmware', () => {
+  it('app defaults equal _shared/hsi-bands.ts FIRMWARE_HSI_BANDS', async () => {
+    const { DEFAULT_HSI_THRESHOLDS, HSI_THRESHOLDS_BY_FLOCK } = await import('@/lib/heatStressIndex');
+    const bands = readFileSync(resolve(REPO_ROOT, 'supabase/functions/_shared/hsi-bands.ts'), 'utf8');
+    const fmt = (t: { mild: number; moderate: number; severe: number; emergency: number }) =>
+      `{ mild: ${t.mild}, moderate: ${t.moderate}, severe: ${t.severe}, emergency: ${t.emergency} }`;
+    expect(bands).toContain(`layer: ${fmt(HSI_THRESHOLDS_BY_FLOCK.layer)}`);
+    expect(bands).toContain(`broiler: ${fmt(HSI_THRESHOLDS_BY_FLOCK.broiler)}`);
+    expect(DEFAULT_HSI_THRESHOLDS).toEqual({ mild: 75, moderate: 80, severe: 85, emergency: 90 });
+  });
+});

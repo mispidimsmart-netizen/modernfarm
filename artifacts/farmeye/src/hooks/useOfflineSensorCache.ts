@@ -25,8 +25,12 @@ import {
 export type { CachedSensorData, SensorFreshness };
 export { classifyFreshness };
 
-export function readCachedSensorData(userId: string | null | undefined): CachedSensorData | null {
-  const key = sensorCacheKey(userId);
+export function readCachedSensorData(
+  userId: string | null | undefined,
+  farmId?: string | null,
+  shedId?: string | null,
+): CachedSensorData | null {
+  const key = sensorCacheKey(userId, farmId, shedId);
   if (!key || typeof window === 'undefined') return null;
   try {
     return deserializeSensorCache(window.localStorage.getItem(key));
@@ -37,9 +41,11 @@ export function readCachedSensorData(userId: string | null | undefined): CachedS
 
 export function writeCachedSensorData(
   userId: string | null | undefined,
-  data: SensorData
+  data: SensorData,
+  farmId?: string | null,
+  shedId?: string | null,
 ): void {
-  const key = sensorCacheKey(userId);
+  const key = sensorCacheKey(userId, farmId, shedId);
   if (!key || typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(key, JSON.stringify(serializeSensorCache(data)));

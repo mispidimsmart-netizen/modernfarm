@@ -51,13 +51,15 @@ export function ManualDeviceGrid({
         const isPending = !!pendingCommands[device.key];
         const progress = commandProgress[device.key];
         const c = getDeviceColors(device.key);
-        const { isSafetyLocked, reason } = evaluateSafetyLock({
+        // MANUAL is absolute: nothing is ever locked here — only an advisory.
+        const { advisory } = evaluateSafetyLock({
           deviceKey: device.key,
           temperature,
           ammonia,
           tempMax,
           ammoniaMax,
           engineEnabled,
+          mode: 'MANUAL',
         });
 
         return (
@@ -118,10 +120,10 @@ export function ManualDeviceGrid({
                   <p className="text-[10px] text-muted-foreground leading-tight line-clamp-2">{device.description[language]}</p>
                 </div>
 
-                {isSafetyLocked && reason && (
+                {advisory && (
                   <div className="flex items-start gap-1.5 rounded-md bg-status-warning/10 border border-status-warning/30 px-2 py-1">
                     <ShieldAlert className="h-3 w-3 text-status-warning mt-0.5 shrink-0" />
-                    <p className="text-[10px] leading-tight text-muted-foreground">{reason[language]}</p>
+                    <p className="text-[10px] leading-tight text-muted-foreground">{advisory[language]}</p>
                   </div>
                 )}
 

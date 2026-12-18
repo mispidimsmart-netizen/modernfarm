@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useContext, useMemo, useRef } from 'react';
 import { computeSensorStatusLevels } from '@/lib/sensorStatusLevels';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
@@ -14,6 +14,20 @@ import {
 } from './useOfflineSensorCache';
 import { useFarmContext } from '@/context/FarmContext';
 import { isDeviceStatusOnline } from '@/lib/deviceFreshness';
+import { ShedContext } from './useSheds';
+
+const EMPTY_SENSOR_DATA = (): SensorData => ({
+  temperature: 0,
+  humidity: 0,
+  ammonia: 0,
+  waterUsage: 0,
+  timestamp: new Date(0),
+});
+
+// Selected shed, tolerating components rendered outside ShedProvider.
+function useSafeSelectedShedId(): string | null {
+  return useContext(ShedContext)?.selectedShedId ?? null;
+}
 
 // Helper: prefer farm-scoped realtime filter when a farm is selected, else
 // fall back to user-scoped (legacy / no-farm-context callers).
@@ -27,65 +41,56 @@ export function useRealtimeSensorData() {
   const queryClient = useQueryClient();
   const browserOnline = useBrowserOnline();
   const selectedFarmId = useSafeSelectedFarmId();
+  const selectedShedId = useSafeSelectedShedId();
   // Unique per hook instance so two components mounting this hook never try to
   // reuse (and re-bind callbacks on) the same already-subscribed realtime topic.
   const instanceIdRef = useRef(Math.random().toString(36).slice(2));
 
+  const readScopedCache = useCallback((): SensorData | null => {
+    const cached = user?.id ? readCachedSensorData(user.id, selectedFarmId, selectedShedId) : null;
+    if (!cached) return null;
+    return {
+      temperature: cached.temperature,
+      humidity: cached.humidity,
+      ammonia: cached.ammonia,
+      waterUsage: cached.waterUsage,
+      timestamp: cached.timestamp,
+    };
+  }, [user?.id, selectedFarmId, selectedShedId]);
+
   // Seed initial state from localStorage so the UI shows the last known values
   // immediately on mount — even before the first network round-trip succeeds,
   // and even if the browser is currently offline.
-  const [sensorData, setSensorData] = useState<SensorData>(() => {
-    const cached = user?.id ? readCachedSensorData(user.id) : null;
-    if (cached) {
-      return {
-        temperature: cached.temperature,
-        humidity: cached.humidity,
-        ammonia: cached.ammonia,
-        waterUsage: cached.waterUsage,
-        timestamp: cached.timestamp,
-      };
-    }
-    return {
-      temperature: 0,
-      humidity: 0,
-      ammonia: 0,
-      waterUsage: 0,
-      timestamp: new Date(0),
-    };
-  });
+  const [sensorData, setSensorData] = useState<SensorData>(() => readScopedCache() ?? EMPTY_SENSOR_DATA());
   const [isConnected, setIsConnected] = useState(false);
 
   // Helper: update state AND persist to cache so reloads / offline tabs survive.
   const applyReading = useCallback(
     (data: SensorData) => {
       setSensorData(data);
-      if (user?.id) writeCachedSensorData(user.id, data);
+      if (user?.id) writeCachedSensorData(user.id, data, selectedFarmId, selectedShedId);
     },
-    [user?.id]
+    [user?.id, selectedFarmId, selectedShedId]
   );
 
-  // When the browser comes back online after being offline, re-hydrate from
-  // cache once (cheap) — the realtime subscription / next fetch will overwrite
-  // with fresh data shortly after.
+  // When the browser goes offline, re-hydrate from this scope's cache once
+  // (cheap) — the realtime subscription / next fetch overwrites it on return.
   useEffect(() => {
     if (!user?.id) return;
     if (browserOnline) return;
-    const cached = readCachedSensorData(user.id);
-    if (cached) {
-      setSensorData({
-        temperature: cached.temperature,
-        humidity: cached.humidity,
-        ammonia: cached.ammonia,
-        waterUsage: cached.waterUsage,
-        timestamp: cached.timestamp,
-      });
-    }
-  }, [user?.id, browserOnline]);
+    const cached = readScopedCache();
+    if (cached) setSensorData(cached);
+  }, [user?.id, browserOnline, readScopedCache]);
 
   useEffect(() => {
     if (!user?.id) return;
 
-    // Fetch initial latest sensor reading (farm-scoped if available)
+    // Farm or shed changed: never keep showing the previous scope's reading.
+    // Show this scope's cached value (or "no data") until the fetch returns.
+    setSensorData(readScopedCache() ?? EMPTY_SENSOR_DATA());
+    let cancelled = false;
+
+    // Fetch initial latest sensor reading (farm- and shed-scoped if available)
     const fetchLatest = async () => {
       let q = supabase
         .from('sensor_readings')
@@ -94,9 +99,10 @@ export function useRealtimeSensorData() {
         .limit(1);
       if (selectedFarmId) q = q.eq('farm_id', selectedFarmId);
       else q = q.eq('user_id', user.id);
+      if (selectedShedId) q = q.eq('shed_id', selectedShedId);
       const { data } = await q.maybeSingle();
 
-      if (data) {
+      if (data && !cancelled) {
         applyReading({
           temperature: Number(data.temperature),
           humidity: Number(data.humidity),
@@ -109,12 +115,15 @@ export function useRealtimeSensorData() {
 
     fetchLatest();
 
-    // Subscribe to realtime sensor updates — farm-scoped when a farm is selected
-    // so multi-farm users only get events for the active farm (less noise).
-    const channelKey = selectedFarmId ?? user.id;
-    const filter = selectedFarmId
-      ? `farm_id=eq.${selectedFarmId}`
-      : `user_id=eq.${user.id}`;
+    // Realtime: a subscription takes ONE server-side filter. With a shed
+    // selected we filter by shed_id (the narrowest scope) and re-check the
+    // farm on the client; otherwise by farm (or user for legacy callers).
+    const channelKey = `${selectedFarmId ?? user.id}_${selectedShedId ?? 'all'}`;
+    const filter = selectedShedId
+      ? `shed_id=eq.${selectedShedId}`
+      : selectedFarmId
+        ? `farm_id=eq.${selectedFarmId}`
+        : `user_id=eq.${user.id}`;
     const channel = supabase
       .channel(`sensor_readings_${channelKey}_${instanceIdRef.current}`)
       .on(
@@ -127,6 +136,8 @@ export function useRealtimeSensorData() {
         },
         (payload) => {
           const data = payload.new;
+          if (selectedFarmId && data.farm_id && data.farm_id !== selectedFarmId) return;
+          if (selectedShedId && data.shed_id !== selectedShedId) return;
           applyReading({
             temperature: Number(data.temperature),
             humidity: Number(data.humidity),
@@ -141,9 +152,10 @@ export function useRealtimeSensorData() {
       });
 
     return () => {
+      cancelled = true;
       supabase.removeChannel(channel);
     };
-  }, [user?.id, selectedFarmId, applyReading]);
+  }, [user?.id, selectedFarmId, selectedShedId, applyReading, readScopedCache]);
 
   // hasRealData = a real reading exists AND it is fresh (within last 1 hour).
   // Stale readings (e.g. ESP32 offline for days) must NOT drive UI values or

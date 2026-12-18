@@ -34,8 +34,18 @@ export interface SerializedSensorCache {
 
 export type SensorFreshness = 'fresh' | 'stale' | 'offline' | 'unknown';
 
-export function sensorCacheKey(userId: string | null | undefined): string | null {
-  return userId ? `${SENSOR_CACHE_KEY_PREFIX}${userId}` : null;
+/**
+ * One cache entry per user + farm + shed. Keying by user alone made the
+ * dashboard show Farm A's (or Shed 1's) last reading after switching to
+ * Farm B / Shed 2. `shedId` null/undefined = the farm-wide ("all sheds") view.
+ */
+export function sensorCacheKey(
+  userId: string | null | undefined,
+  farmId?: string | null,
+  shedId?: string | null,
+): string | null {
+  if (!userId) return null;
+  return `${SENSOR_CACHE_KEY_PREFIX}${userId}::${farmId || 'none'}::${shedId || 'all'}`;
 }
 
 export function serializeSensorCache(data: SensorData, cachedAt: number = Date.now()): SerializedSensorCache {

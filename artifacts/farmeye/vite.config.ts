@@ -56,7 +56,8 @@ export default defineConfig(async ({ mode }) => ({
         ],
       },
     }),
-    runtimeErrorOverlay(),
+    // Dev-only: the error modal must never ship in the production bundle.
+    ...(mode === 'development' ? [runtimeErrorOverlay()] : []),
     ...(process.env.NODE_ENV !== 'production' &&
     process.env.REPL_ID !== undefined
       ? [

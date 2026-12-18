@@ -217,9 +217,9 @@ export function useControlPageState() {
         .filter(([, p]) => now - p.startedAt > PENDING_TIMEOUT_MS)
         .map(([k]) => k);
       if (timedOut.length === 0) return;
-      timedOut.forEach((k) => {
-        void clearDesiredColumn(k);
-      });
+      // Only the spinner is cleared. The requested state stays in the cloud:
+      // on slow WiFi the board may still pick the command up, and the command
+      // tracker keeps the failed/retry banner accurate on its own.
       setPendingCommands((prev) => {
         const next = { ...prev };
         timedOut.forEach((k) => delete next[k]);
@@ -227,7 +227,7 @@ export function useControlPageState() {
       });
     }, 500);
     return () => clearInterval(interval);
-  }, [pendingCommands, clearDesiredColumn]);
+  }, [pendingCommands]);
 
   const getRemainingTime = useCallback(
     (device: string) => formatRemaining(activeTimers[device]?.endTime),
@@ -286,31 +286,30 @@ export function useControlPageState() {
     }
 
     if (!newValue) {
-      const { isSafetyLocked, reason } = evaluateSafetyLock({
+      const { advisory } = evaluateSafetyLock({
         deviceKey,
         temperature: sensorData.temperature,
         ammonia: sensorData.ammonia,
         tempMax: Number(farmSettings?.temperature_max ?? 32),
         ammoniaMax: Number(farmSettings?.ammonia_max ?? 25),
         engineEnabled: (farmSettings as any)?.safety_engine_enabled,
+        mode: 'MANUAL',
       });
-      if (isSafetyLocked) {
+      if (advisory) {
         // Advisory only — the command still goes through.
         toast({
           title: language === 'bn' ? '⚠️ ঝুঁকিপূর্ণ অবস্থা' : '⚠️ Risky conditions',
-          description: reason
-            ? reason[language]
-            : (language === 'bn'
-              ? 'ম্যানুয়াল মোডে সিদ্ধান্ত আপনারই — কমান্ড পাঠানো হয়েছে।'
-              : 'In manual mode the decision is yours — command sent.'),
+          description: advisory[language],
         });
       }
     }
 
     const cmdType = deviceKey as CommandType;
+    // Single DB writer: the queue_v8_actuator_command RPC (inside sendCommand)
+    // writes desired_* and the device_commands row in one transaction. A
+    // second direct desired_* write from here raced it. The switch shows a
+    // local pending state until the board reports the actual relay state.
     sendCommand.mutate({ commandType: cmdType, commandValue: newValue, shedId: selectedShedId || undefined });
-
-    setDeviceStatus({ [deviceKey]: newValue });
     markPending(deviceKey, newValue);
   };
 

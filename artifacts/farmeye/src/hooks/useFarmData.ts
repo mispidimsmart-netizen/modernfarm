@@ -221,13 +221,13 @@ export function useAutomationRules() {
     queryKey: ['automation_rules', user?.id, selectedFarmId],
     queryFn: async () => {
       if (!user) return [];
-      let query = supabase
-        .from('automation_rules')
-        .select('*')
-        .eq('user_id', user.id);
-      if (selectedFarmId) {
-        query = query.or(`farm_id.eq.${selectedFarmId},farm_id.is.null`);
-      }
+      // Rules belong to the farm: admins/managers must see them too, so a
+      // selected farm scopes by farm_id only (RLS enforces membership).
+      // user_id is only the legacy no-farm-selected fallback.
+      let query = supabase.from('automation_rules').select('*');
+      query = selectedFarmId
+        ? query.eq('farm_id', selectedFarmId)
+        : query.eq('user_id', user.id);
       const { data, error } = await query.order('created_at', { ascending: false });
       if (error) throw error;
       return data as AutomationRule[];

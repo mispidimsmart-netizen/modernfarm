@@ -5,7 +5,7 @@
  * THI = 0.8 × T + (RH/100) × (T - 14.4) + 46.4
  * 
  * Heat Stress Levels for Layer Chickens:
- * - Normal: HSI < mild threshold (default 70)
+ * - Normal: HSI < mild threshold (default 75)
  * - Mild Stress: mild ≤ HSI < moderate
  * - Moderate Stress: moderate ≤ HSI < severe
  * - Severe Stress: severe ≤ HSI < emergency
@@ -21,12 +21,17 @@ export interface HSIThresholds {
   emergency: number;
 }
 
-export const DEFAULT_HSI_THRESHOLDS: HSIThresholds = {
-  mild: 70,
-  moderate: 75,
-  severe: 80,
-  emergency: 85,
+/**
+ * Defaults per flock type — kept identical to the V8 firmware constants and
+ * `supabase/functions/_shared/hsi-bands.ts` (FIRMWARE_HSI_BANDS) so the UI
+ * colours/alerts agree with what the board actually does.
+ */
+export const HSI_THRESHOLDS_BY_FLOCK: Record<'layer' | 'broiler', HSIThresholds> = {
+  layer: { mild: 75, moderate: 80, severe: 85, emergency: 90 },
+  broiler: { mild: 75, moderate: 78, severe: 82, emergency: 86 },
 };
+
+export const DEFAULT_HSI_THRESHOLDS: HSIThresholds = HSI_THRESHOLDS_BY_FLOCK.layer;
 
 export interface HeatStressResult {
   index: number;

@@ -4,6 +4,39 @@ import { getDeviceColors } from '@/data/deviceColors';
 
 const base = { temperature: 25, ammonia: 10, tempMax: 32, ammoniaMax: 25 };
 
+describe('evaluateSafetyLock in MANUAL mode (manual is absolute)', () => {
+  it('never locks a device, however hot or gassy the shed is', () => {
+    [...COOLING_DEVICES, 'heater', 'light'].forEach((key) => {
+      const r = evaluateSafetyLock({ ...base, deviceKey: key, temperature: 45, ammonia: 80, mode: 'MANUAL' });
+      expect(r.isSafetyLocked).toBe(false);
+      expect(r.reason).toBeUndefined();
+    });
+  });
+
+  it('warns that the board only sounds the siren instead of claiming protection', () => {
+    const r = evaluateSafetyLock({ ...base, deviceKey: 'fan', temperature: 38, mode: 'MANUAL' });
+    expect(r.advisory?.bn).toContain('শুধু সাইরেন বাজবে');
+    expect(r.advisory?.bn).not.toContain('সুরক্ষা সক্রিয়');
+    expect(r.advisory?.en).toContain('only sounds the siren');
+  });
+
+  it('warns even when the safety engine is switched off', () => {
+    const r = evaluateSafetyLock({ ...base, deviceKey: 'fan', temperature: 38, engineEnabled: false, mode: 'MANUAL' });
+    expect(r.advisory).toBeDefined();
+  });
+
+  it('gives no advisory in normal conditions or for unrelated devices', () => {
+    expect(evaluateSafetyLock({ ...base, deviceKey: 'fan', mode: 'MANUAL' }).advisory).toBeUndefined();
+    expect(evaluateSafetyLock({ ...base, deviceKey: 'light', temperature: 38, mode: 'MANUAL' }).advisory).toBeUndefined();
+    expect(evaluateSafetyLock({ ...base, deviceKey: 'fogger', ammonia: 60, mode: 'MANUAL' }).advisory).toBeUndefined();
+  });
+
+  it('keeps AUTO behaviour unchanged (explicit or omitted mode)', () => {
+    expect(evaluateSafetyLock({ ...base, deviceKey: 'fan', temperature: 38, mode: 'AUTO' }).isSafetyLocked).toBe(true);
+    expect(evaluateSafetyLock({ ...base, deviceKey: 'fan', temperature: 38 }).advisory).toBeUndefined();
+  });
+});
+
 describe('evaluateSafetyLock', () => {
   it('does not lock anything in normal conditions', () => {
     COOLING_DEVICES.forEach((key) => {

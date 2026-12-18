@@ -237,3 +237,42 @@ describe('MANUAL mode — ESP32 firmware source invariants', () => {
     expect(body).not.toContain('requestFan(');
   });
 });
+
+describe('app: MANUAL control page contract', () => {
+  const src = (p: string) => readFileSync(resolve(root, 'src', p), 'utf8');
+
+  it('the manual grid asks for a MANUAL advisory and shows no "safety active" lock text', () => {
+    const grid = src('components/control/ManualDeviceGrid.tsx');
+    expect(grid).toContain("mode: 'MANUAL'");
+    expect(grid).not.toContain('isSafetyLocked');
+  });
+
+  it('a manual toggle has one database writer (the command RPC) and never clears the request on timeout', () => {
+    const state = src('hooks/useControlPageState.tsx');
+    const start = state.indexOf('const handleManualToggle');
+    const body = state.slice(start, state.indexOf('// ===== AUTO MODE: Timer-based', start));
+    expect(body).toContain('sendCommand.mutate(');
+    expect(body).not.toContain('setDeviceStatus(');
+    const timeout = state.slice(state.indexOf('// Timeout: silently clear the spinner'), state.indexOf('const getRemainingTime'));
+    expect(timeout).not.toContain('clearDesiredColumn');
+  });
+
+  it('sensor reads are farm- and shed-scoped, never by viewer user_id', () => {
+    const history = src('hooks/useSensorHistory.ts');
+    expect(history).toContain(".eq('farm_id', selectedFarmId)");
+    expect(history).toContain(".eq('shed_id', selectedShedId)");
+    expect(history).not.toContain(".eq('user_id'");
+    expect(history).toContain("['sensor_history', user?.id, selectedFarmId, selectedShedId, hours]");
+    expect(history).toContain('enabled: !!user && !!selectedFarmId');
+    const live = src('hooks/useRealtimeSensorData.ts');
+    expect(live).toContain('`shed_id=eq.${selectedShedId}`');
+    expect(live).toContain('writeCachedSensorData(user.id, data, selectedFarmId, selectedShedId)');
+    const cmds = src('hooks/useDeviceCommands.ts');
+    expect(cmds).toContain("if (shedId) hq = hq.eq('shed_id', shedId);");
+  });
+
+  it('the dev error overlay is not bundled in production', () => {
+    const vite = readFileSync(resolve(root, 'vite.config.ts'), 'utf8');
+    expect(vite).toContain("...(mode === 'development' ? [runtimeErrorOverlay()] : [])");
+  });
+});
