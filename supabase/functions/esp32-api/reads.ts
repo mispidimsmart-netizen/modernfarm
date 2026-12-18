@@ -26,6 +26,7 @@ export async function getSettings(supabase: any, farmId: string) {
       water_anomaly_threshold
     `)
     .eq('farm_id', farmId)
+    .limit(1)
     .maybeSingle();
 
   if (error) {
@@ -123,6 +124,7 @@ export async function getLatestSensorData(supabase: any, _userId: string, farmId
     .select('power_on, fan_on, light_on, alarm_on, manual_override, updated_at')
     .eq('farm_id', farmId)
     .eq('shed_id', shedId)
+    .limit(1)
     .maybeSingle();
 
   // Get farm settings for thresholds
@@ -130,6 +132,7 @@ export async function getLatestSensorData(supabase: any, _userId: string, farmId
     .from('farm_settings')
     .select('temperature_min, temperature_max, humidity_min, humidity_max, ammonia_max')
     .eq('farm_id', farmId)
+    .limit(1)
     .maybeSingle();
 
   // Calculate status levels
@@ -249,6 +252,7 @@ export async function getSystemStatus(
       .from('farm_settings')
       .select('*')
       .eq('farm_id', farmId)
+      .limit(1)
       .maybeSingle();
 
     // 2. Device Status (for specific shed if provided)
@@ -258,16 +262,17 @@ export async function getSystemStatus(
       .eq('farm_id', farmId)
       .eq('shed_id', shedId);
     
-    const { data: deviceStatus } = await statusQuery.maybeSingle();
+    const { data: deviceStatus } = await statusQuery.limit(1).maybeSingle();
 
     // 3. Device Health (for monitoring)
     let healthQuery = supabase
       .from('device_health')
       .select('*')
       .eq('farm_id', farmId)
-      .eq('shed_id', shedId);
+      .eq('shed_id', shedId)
+      .order('last_seen_at', { ascending: false });
     
-    const { data: deviceHealth } = await healthQuery.maybeSingle();
+    const { data: deviceHealth } = await healthQuery.limit(1).maybeSingle();
 
     // 4. Automation Rules (enabled only)
     const { data: automationRules } = await supabase
@@ -285,25 +290,33 @@ export async function getSystemStatus(
       .limit(1)
       .maybeSingle();
 
-    // 6. Pending Commands (for specific device)
+    // 6. Pending Commands (for specific device & shed, 5-minute freshness window)
     const targetDeviceName = deviceName;
-    const { data: pendingCommands } = await supabase
+    const freshnessCutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    let pendingCmdQuery = supabase
       .from('device_commands')
       .select('id, command_type, command_value, created_at')
       .eq('farm_id', farmId)
       .eq('device_name', targetDeviceName)
       .eq('executed', false)
+      .is('failed_at', null)
+      .gte('created_at', freshnessCutoff)
       .order('created_at', { ascending: true });
+    if (shedId) {
+      pendingCmdQuery = pendingCmdQuery.eq('shed_id', shedId);
+    }
+    const { data: pendingCommands } = await pendingCmdQuery;
 
     // 7. Active Power Outage (if any)
     let outageQuery = supabase
       .from('power_outages')
       .select('id, started_at, power_source, battery_level_start, is_ongoing')
-      .eq('user_id', userId)
+      .eq('farm_id', farmId)
       .eq('shed_id', shedId)
-      .eq('is_ongoing', true);
+      .eq('is_ongoing', true)
+      .order('started_at', { ascending: false });
     
-    const { data: activeOutage } = await outageQuery.maybeSingle();
+    const { data: activeOutage } = await outageQuery.limit(1).maybeSingle();
 
     // 8. Latest Sensor Reading
     let sensorQuery = supabase
@@ -482,7 +495,7 @@ export async function getAdvancedSettings(
       query = query.is('shed_id', null);
     }
 
-    const { data: settings, error } = await query.maybeSingle();
+    const { data: settings, error } = await query.limit(1).maybeSingle();
 
     if (error) {
       console.error('Failed to get advanced settings:', error);
@@ -630,11 +643,11 @@ export async function getDeviceConfig(supabase: any, userId: string, shedId: str
 
     // Fetch all config sources in parallel (shed-aware)
     const [shedRes, settingsRes, advancedRes, batch, deviceStatusRes, lightingRes] = await Promise.all([
-      supabase.from('sheds').select('farm_type').eq('id', shedId).eq('farm_id', farmId).single(),
-      supabase.from('farm_settings').select('*').eq('farm_id', farmId).maybeSingle(),
-      supabase.from('advanced_automation_settings').select('*').eq('farm_id', farmId).eq('shed_id', shedId).maybeSingle(),
+      supabase.from('sheds').select('farm_type').eq('id', shedId).eq('farm_id', farmId).limit(1).maybeSingle(),
+      supabase.from('farm_settings').select('*').eq('farm_id', farmId).limit(1).maybeSingle(),
+      supabase.from('advanced_automation_settings').select('*').eq('farm_id', farmId).eq('shed_id', shedId).limit(1).maybeSingle(),
       shedFirst((shedFilter) => shedFilter(supabase.from('broiler_batches').select('start_date, current_bird_count, breed, status').eq('farm_id', farmId).eq('status', 'active')).order('start_date', { ascending: false }).limit(1).maybeSingle()),
-      supabase.from('device_status').select('*').eq('farm_id', farmId).eq('shed_id', shedId).maybeSingle(),
+      supabase.from('device_status').select('*').eq('farm_id', farmId).eq('shed_id', shedId).limit(1).maybeSingle(),
       supabase.from('lighting_schedule').select('*').eq('farm_id', farmId).order('updated_at', { ascending: false }).limit(1).maybeSingle(),
     ]);
 

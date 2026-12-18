@@ -139,7 +139,11 @@ export async function handleFailsafeSync(
       const buttonManual = physicalButtonMode === 'MANUAL';
       const { error: modeUpdateErr } = await supabase
         .from('farm_settings')
-        .update({ automation_mode: physicalButtonMode, updated_at: now })
+        .update({
+          automation_mode: physicalButtonMode,
+          manual_mode_since: buttonManual ? now : null,
+          updated_at: now,
+        })
         .eq('farm_id', device.farm_id);
       if (modeUpdateErr) {
         console.error(`⚠️ [failsafe-sync] Failed to sync physical button mode:`, modeUpdateErr);
@@ -149,6 +153,25 @@ export async function handleFailsafeSync(
       deviceStatusUpdate.manual_override = buttonManual;
       deviceStatusUpdate.desired_manual_override = buttonManual;
       deviceStatusUpdate.mode = physicalButtonMode;
+      if (!buttonManual) {
+        deviceStatusUpdate.desired_fan_on = null;
+        deviceStatusUpdate.desired_heater_on = null;
+        deviceStatusUpdate.desired_fogger_on = null;
+        deviceStatusUpdate.desired_light_on = null;
+        deviceStatusUpdate.desired_alarm_on = null;
+        deviceStatusUpdate.desired_circulation_fan_on = null;
+        deviceStatusUpdate.desired_ceiling_fan_on = null;
+        deviceStatusUpdate.desired_sprinkler_on = null;
+        deviceStatusUpdate.desired_fan_expires_at = null;
+        deviceStatusUpdate.desired_heater_expires_at = null;
+        deviceStatusUpdate.desired_fogger_expires_at = null;
+        deviceStatusUpdate.desired_light_expires_at = null;
+        deviceStatusUpdate.desired_alarm_expires_at = null;
+        deviceStatusUpdate.desired_circulation_fan_expires_at = null;
+        deviceStatusUpdate.desired_ceiling_fan_expires_at = null;
+        deviceStatusUpdate.desired_sprinkler_expires_at = null;
+        deviceStatusUpdate.desired_fan_speed = null;
+      }
     }
 
     // Safety override from device
@@ -176,7 +199,9 @@ export async function handleFailsafeSync(
       .eq('shed_id', device.shed_id)
       .maybeSingle();
 
-    if (desiredStatus) {
+    if (physicalButtonMode === 'AUTO') {
+      deviceStatusUpdate.state_mismatch = false;
+    } else if (desiredStatus) {
       const actualStates = {
         fan: deviceStatusUpdate.fan_on ?? false,
         light: deviceStatusUpdate.light_on ?? false,
@@ -219,6 +244,7 @@ export async function handleFailsafeSync(
       cpu_temperature: body.cpu_temperature ?? null,
       battery_percentage: body.battery_percentage ?? null,
       cached_settings_version: body.cached_settings_version ?? 0,
+      ...(physicalButtonMode ? { mode: physicalButtonMode } : {}),
     };
     if (sensorFault) {
       healthUpdate.last_error_message = 'SENSOR_ERROR: board reported a sensor fault; reading not stored';
@@ -229,7 +255,9 @@ export async function handleFailsafeSync(
       .from('device_health')
       .select('id')
       .eq('device_token_id', device.id)
-      .single();
+      .order('last_seen_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
     if (existingHealth) {
       await supabase
@@ -251,6 +279,7 @@ export async function handleFailsafeSync(
       .from('farm_settings')
       .select('*')
       .eq('farm_id', device.farm_id)
+      .limit(1)
       .maybeSingle();
 
     // 4a. Check if cloud says MANUAL mode — force ESP32 to re-enter if needed
@@ -377,16 +406,25 @@ export async function handleFailsafeSync(
       advSettingsQuery = advSettingsQuery.is('shed_id', null);
     }
     
-    const { data: advancedSettings } = await advSettingsQuery.maybeSingle();
+    const { data: advancedSettings } = await advSettingsQuery.limit(1).maybeSingle();
 
-    // 7. Get pending commands
-    const { data: pendingCommands } = await supabase
+    // 7. Read pending commands without claiming leases — GET /commands owns
+    // claim_device_commands so /sync never steals a 20s lease from checkCommands().
+    const freshnessCutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    let pendingQuery = supabase
       .from('device_commands')
       .select('id, command_type, command_value')
       .eq('farm_id', device.farm_id)
       .eq('device_name', device.device_name)
       .eq('executed', false)
-      .order('created_at', { ascending: true });
+      .is('failed_at', null)
+      .gte('created_at', freshnessCutoff)
+      .order('created_at', { ascending: true })
+      .limit(20);
+    if (device.shed_id) {
+      pendingQuery = pendingQuery.eq('shed_id', device.shed_id);
+    }
+    const { data: pendingCommands } = await pendingQuery;
 
     // 8. Get current device status from DB
     const { data: currentStatus } = await supabase
@@ -394,6 +432,7 @@ export async function handleFailsafeSync(
       .select('*')
       .eq('farm_id', device.farm_id)
       .eq('shed_id', device.shed_id)
+      .limit(1)
       .maybeSingle();
 
     // Calculate settings version (hash-like for change detection)

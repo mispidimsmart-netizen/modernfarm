@@ -51,6 +51,10 @@ export function useFarmSetupForm() {
   const [farmType, setFarmType] = useState<FarmType>(
     (selectedShed?.farm_type as FarmType) || (profile?.farm_type as FarmType) || 'layer',
   );
+  useEffect(() => {
+    const resolved = (selectedShed?.farm_type as FarmType) || (profile?.farm_type as FarmType);
+    if (resolved) setFarmType(resolved);
+  }, [selectedShed?.farm_type, profile?.farm_type]);
   const [seasonOverride, setSeasonOverride] = useState<Season | null>(null);
   const [isSeasonManual, setIsSeasonManual] = useState(false);
   const [farmSize, setFarmSize] = useState<FarmSize>('medium');
@@ -59,18 +63,31 @@ export function useFarmSetupForm() {
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [pendingChange, setPendingChange] = useState<PendingSetupChange | null>(null);
 
-  // Hydrate state from DB once farm_settings load
+  // Hydrate state from DB once farm_settings load (reset overrides cleanly on farm switch)
   useEffect(() => {
-    if (!farmSettings) return;
+    if (!farmSettings) {
+      setFarmSize('medium');
+      setSeasonOverride(null);
+      setIsSeasonManual(false);
+      setProfileOverride(null);
+      setIsProfileManual(false);
+      return;
+    }
     const s: any = farmSettings;
-    if (s.farm_size) setFarmSize(s.farm_size as FarmSize);
+    setFarmSize((s.farm_size as FarmSize) || 'medium');
     if (s.season_override) {
       setSeasonOverride(s.season_override as Season);
       setIsSeasonManual(true);
+    } else {
+      setSeasonOverride(null);
+      setIsSeasonManual(false);
     }
     if (s.profile_override) {
       setProfileOverride(s.profile_override as ProfileType);
       setIsProfileManual(true);
+    } else {
+      setProfileOverride(null);
+      setIsProfileManual(false);
     }
   }, [farmSettings]);
 

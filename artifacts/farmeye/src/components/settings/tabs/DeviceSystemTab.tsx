@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useState, useContext } from 'react';
 import { Activity, AlertTriangle, Bug, Cloud, Cpu, FileCode, RotateCcw, Settings2, Shield, Zap } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useUserPermissions } from '@/hooks/useUserPermissions';
-import { useSheds } from '@/hooks/useSheds';
+import { ShedContext, useSheds } from '@/hooks/useSheds';
 import { useAllDeviceHealth } from '@/hooks/useDeviceHealth';
 import { DeviceHealthCard } from '@/components/device/DeviceHealthCard';
 import { WorkerModeCard } from '@/components/settings/WorkerModeCard';
@@ -42,8 +42,11 @@ export function DeviceSystemTab() {
   const { data: permissions } = useUserPermissions();
   const isAdmin = permissions?.role === 'admin';
   const { data: sheds } = useSheds();
+  const selectedShedId = useContext(ShedContext)?.selectedShedId ?? null;
   const { data: deviceHealthList } = useAllDeviceHealth();
-  const deviceHealth = deviceHealthList?.[0];
+  const deviceHealth =
+    (selectedShedId ? deviceHealthList?.find(d => d.shed_id === selectedShedId) : undefined) ??
+    deviceHealthList?.[0];
 
   const device = useDeviceSystemData();
   const [securityDevice, setSecurityDevice] = useState<{ id: string; name: string; version: number } | null>(null);

@@ -55,12 +55,24 @@ export function AlertsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Locally dismissed synthetic / grouped alerts (no DB row to acknowledge)
+  // Locally dismissed synthetic alerts
   const [localDismissed, setLocalDismissed] = useState<Set<string>>(new Set());
 
   const handleAcknowledge = useCallback((id: string) => {
-    // Synthetic broiler alerts and grouped alerts have no DB row — dismiss locally
-    if (id.startsWith('synthetic_') || id.startsWith('group_')) {
+    if (id.startsWith('synthetic_')) {
+      setLocalDismissed(prev => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+      return;
+    }
+    if (id.startsWith('group_')) {
+      const grouped = activeAlerts.find(a => a.id === id);
+      const childIds = (grouped?.childAlerts ?? [])
+        .map(c => c.id)
+        .filter(cid => !cid.startsWith('synthetic_') && !cid.startsWith('group_'));
+      childIds.forEach(cid => acknowledgeAlert.mutate(cid));
       setLocalDismissed(prev => {
         const next = new Set(prev);
         next.add(id);
@@ -69,7 +81,7 @@ export function AlertsPage() {
       return;
     }
     acknowledgeAlert.mutate(id);
-  }, [acknowledgeAlert]);
+  }, [acknowledgeAlert, activeAlerts]);
 
   const visibleActiveAlerts = useMemo(
     () => activeAlerts.filter(a => !localDismissed.has(a.id)),

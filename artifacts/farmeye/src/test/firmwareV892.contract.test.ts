@@ -211,7 +211,7 @@ describe('v8.9.3 firmware — mode leaks, dual-NAN floor, forensic TLS, physical
     );
     expect(manualBranch).toContain('floorOwned = false;');
     expect(manualBranch).not.toContain('static bool sirenForced');
-    expect(manualBranch).toContain('}\n  sirenForced = false;');
+    expect(tickBody).toContain('if (sirenForced) {\n    requestAlarm(snapAlarm);\n    sirenForced = false;\n  }');
   });
 
   it('clears worstCaseTempFresh when both DHT reads return NAN and gates hard floor / arbiter', () => {
@@ -267,5 +267,14 @@ describe('v8.9.3 firmware — mode leaks, dual-NAN floor, forensic TLS, physical
     expect(checkPower).toContain('if (!powerSenseAvailable)');
     const setupBody = fnBody(ino, 'void setup() {');
     expect(setupBody).toContain('powerSenseAvailable = detectPowerSensor();');
+  });
+
+  it('hardens ISR concurrency, DHT2 disconnect expiry, button debounce, and bounded OTA TLS', () => {
+    expect(inoLf).toContain('portMUX_TYPE waterMux = portMUX_INITIALIZER_UNLOCKED;');
+    expect(inoLf).toContain('dht2FailCount');
+    expect(inoLf).toContain('btnHandled');
+    expect(inoLf).toContain('WiFiClientSecure otaTls;');
+    expect(inoLf).toContain('safetyHardFloorNext(');
+    expect(hdr).toContain('6.0f');
   });
 });

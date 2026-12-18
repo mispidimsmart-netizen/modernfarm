@@ -11,6 +11,7 @@
 import { useState, useEffect, useCallback, useMemo, useContext } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafetyStatus, type EmergencyPriority } from './useSafetyStatus';
 import { ShedContext, useSheds } from './useSheds';
@@ -57,6 +58,7 @@ const PRIORITY_ORDER: Record<EmergencyPriority, number> = {
 
 export function useEmergencyProtection() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const queryClient = useQueryClient();
   const safety = useSafetyStatus();
   const rtId = useRealtimeInstanceId();
@@ -71,13 +73,13 @@ export function useEmergencyProtection() {
 
   // Fetch active emergency events (display only)
   const { data: activeEvents = [] } = useQuery({
-    queryKey: ['emergency-events', user?.id, scopeShedId],
+    queryKey: ['emergency-events', user?.id, selectedFarmId, scopeShedId],
     queryFn: async () => {
       if (!user) return [];
       let q = (supabase.from('emergency_events') as any)
         .select('*')
-        .eq('user_id', user.id)
         .in('status', ['active', 'escalated']);
+      q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
       if (scopeShedId) {
         // Include events for this shed + farm-wide events with no shed_id
         q = q.or(`shed_id.eq.${scopeShedId},shed_id.is.null`);
@@ -94,12 +96,12 @@ export function useEmergencyProtection() {
 
   // Fetch all events (history display)
   const { data: allEvents = [] } = useQuery({
-    queryKey: ['emergency-events-all', user?.id],
+    queryKey: ['emergency-events-all', user?.id, selectedFarmId],
     queryFn: async () => {
       if (!user) return [];
-      const { data, error } = await (supabase.from('emergency_events') as any)
-        .select('*')
-        .eq('user_id', user.id)
+      let q = (supabase.from('emergency_events') as any).select('*');
+      q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
+      const { data, error } = await q
         .order('created_at', { ascending: false })
         .limit(100);
       if (error) throw error;
@@ -111,44 +113,48 @@ export function useEmergencyProtection() {
   // Realtime subscription for emergency events
   useEffect(() => {
     if (!user?.id) return;
+    const scopeKey = selectedFarmId ?? user.id;
+    const filter = selectedFarmId ? `farm_id=eq.${selectedFarmId}` : `user_id=eq.${user.id}`;
     const channel = supabase
-      .channel(`emergency_events_${user.id}_${rtId}`)
+      .channel(`emergency_events_${scopeKey}_${rtId}`)
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
         table: 'emergency_events',
-        filter: `user_id=eq.${user.id}`,
+        filter,
       }, () => {
         queryClient.invalidateQueries({ queryKey: ['emergency-events'] });
         queryClient.invalidateQueries({ queryKey: ['emergency-events-all'] });
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [user?.id, queryClient]);
+  }, [user?.id, selectedFarmId, queryClient, rtId]);
 
   // User actions: acknowledge & resolve (writes to DB)
   const acknowledgeEvent = useCallback(async (eventId: string) => {
     if (!user) return;
-    await (supabase.from('emergency_events') as any)
+    let q = (supabase.from('emergency_events') as any)
       .update({ status: 'acknowledged' })
-      .eq('id', eventId)
-      .eq('user_id', user.id);
+      .eq('id', eventId);
+    q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
+    await q;
     queryClient.invalidateQueries({ queryKey: ['emergency-events'] });
-  }, [user, queryClient]);
+  }, [user, selectedFarmId, queryClient]);
 
   const resolveEvent = useCallback(async (eventId: string, notes?: string) => {
     if (!user) return;
-    await (supabase.from('emergency_events') as any)
+    let q = (supabase.from('emergency_events') as any)
       .update({
         status: 'resolved',
         resolved_at: new Date().toISOString(),
         resolved_by: user.id,
         resolution_notes: notes || null,
       })
-      .eq('id', eventId)
-      .eq('user_id', user.id);
+      .eq('id', eventId);
+    q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
+    await q;
     queryClient.invalidateQueries({ queryKey: ['emergency-events'] });
-  }, [user, queryClient]);
+  }, [user, selectedFarmId, queryClient]);
 
   // Highest priority from safety_status (backend-determined)
   const highestPriority = useMemo((): EmergencyPriority | null => {

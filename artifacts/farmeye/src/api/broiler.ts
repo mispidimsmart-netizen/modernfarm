@@ -68,16 +68,15 @@ export interface BroilerFeed {
 
 /* ------------------------------------------------------------------ batches */
 
-/** Newest still-running batch for the user, optionally narrowed to one farm. */
+/** Newest still-running batch for the farm (farm_id scoped for org/worker access). */
 export async function getActiveBatch(
-  userId: string,
+  _userId: string,
   farmId?: string | null,
 ): Promise<BroilerBatch | null> {
   if (!farmId) return null;
   const q = supabase
     .from('broiler_batches')
     .select('*')
-    .eq('user_id', userId)
     .eq('status', 'active')
     .eq('farm_id', farmId)
     .order('start_date', { ascending: false })
@@ -88,12 +87,13 @@ export async function getActiveBatch(
   return (data as BroilerBatch | null) ?? null;
 }
 
-export async function listBatches(userId: string): Promise<BroilerBatch[]> {
-  const { data, error } = await supabase
+export async function listBatches(userId: string, farmId?: string | null): Promise<BroilerBatch[]> {
+  let q = supabase
     .from('broiler_batches')
     .select('*')
-    .eq('user_id', userId)
     .order('start_date', { ascending: false });
+  q = farmId ? q.eq('farm_id', farmId) : q.eq('user_id', userId);
+  const { data, error } = await q;
   if (error) throw error;
   return (data ?? []) as BroilerBatch[];
 }

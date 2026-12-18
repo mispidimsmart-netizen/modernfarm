@@ -153,17 +153,18 @@ export function applyPreferences(s: AdvancedAutomationSettings): AdvancedAutomat
  */
 export function useAdvancedAutomationSettings() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { selectedShedId } = useSelectedShed();
 
   return useQuery({
-    queryKey: ['advanced_automation_settings', user?.id, selectedShedId],
+    queryKey: ['advanced_automation_settings', user?.id, selectedFarmId, selectedShedId],
     queryFn: async (): Promise<AdvancedAutomationSettings | null> => {
       if (!user) return null;
 
       let query = supabase
         .from('advanced_automation_settings')
-        .select('*')
-        .eq('user_id', user.id);
+        .select('*');
+      query = selectedFarmId ? query.eq('farm_id', selectedFarmId) : query.eq('user_id', user.id);
 
       if (selectedShedId) {
         query = query.eq('shed_id', selectedShedId);
@@ -171,7 +172,7 @@ export function useAdvancedAutomationSettings() {
         query = query.is('shed_id', null);
       }
 
-      const { data, error } = await query.maybeSingle();
+      const { data, error } = await query.limit(1).maybeSingle();
 
       if (error) throw error;
       
@@ -241,19 +242,20 @@ export function useAdvancedAutomationSettings() {
  */
 export function useRawAdvancedAutomationSettings() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { selectedShedId } = useSelectedShed();
 
   return useQuery({
-    queryKey: ['advanced_automation_settings_raw', user?.id, selectedShedId],
+    queryKey: ['advanced_automation_settings_raw', user?.id, selectedFarmId, selectedShedId],
     queryFn: async (): Promise<AdvancedAutomationSettings | null> => {
       if (!user) return null;
       let query = supabase
         .from('advanced_automation_settings')
-        .select('*')
-        .eq('user_id', user.id);
+        .select('*');
+      query = selectedFarmId ? query.eq('farm_id', selectedFarmId) : query.eq('user_id', user.id);
       if (selectedShedId) query = query.eq('shed_id', selectedShedId);
       else query = query.is('shed_id', null);
-      const { data, error } = await query.maybeSingle();
+      const { data, error } = await query.limit(1).maybeSingle();
       if (error) throw error;
       return data as unknown as AdvancedAutomationSettings | null;
     },
@@ -284,22 +286,29 @@ export function useUpdateAdvancedAutomationSettings() {
         updated_at: new Date().toISOString(),
       };
 
-      let updateQuery = supabase
+      let findQuery = supabase
         .from('advanced_automation_settings')
-        .update(payload)
-        .eq('user_id', user.id);
-
-      updateQuery = selectedShedId
-        ? updateQuery.eq('shed_id', selectedShedId)
-        : updateQuery.is('shed_id', null);
-
-      const { data: updatedRow, error: updateError } = await updateQuery
         .select('id')
+        .eq('farm_id', selectedFarmId);
+
+      findQuery = selectedShedId
+        ? findQuery.eq('shed_id', selectedShedId)
+        : findQuery.is('shed_id', null);
+
+      const { data: existingRow, error: findError } = await findQuery
+        .limit(1)
         .maybeSingle();
 
-      if (updateError) throw updateError;
+      if (findError) throw findError;
 
-      if (!updatedRow) {
+      if (existingRow?.id) {
+        const { error: updateError } = await supabase
+          .from('advanced_automation_settings')
+          .update(payload)
+          .eq('id', existingRow.id)
+          .eq('farm_id', selectedFarmId);
+        if (updateError) throw updateError;
+      } else {
         const { error: insertError } = await supabase
           .from('advanced_automation_settings')
           .insert(payload);

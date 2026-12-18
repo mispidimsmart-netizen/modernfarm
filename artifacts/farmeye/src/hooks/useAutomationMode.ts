@@ -60,7 +60,7 @@ export function useAutomationMode() {
       // Use maybeSingle() — new farms may have 0 farm_settings rows, and
       // .single() would throw and silently fall back to 'AUTO' even when
       // MANUAL was set. maybeSingle returns null cleanly.
-      const { data, error } = await query.maybeSingle();
+      const { data, error } = await query.limit(1).maybeSingle();
       if (error) {
         // Never answer 'AUTO' on a transient read failure — that would claim a
         // MANUAL farm is automated. Throw so react-query retries and keeps the
@@ -73,7 +73,6 @@ export function useAutomationMode() {
     enabled: !!user,
     staleTime: 5000,
     retry: 3,
-    placeholderData: (prev) => prev,
   });
 }
 
@@ -137,6 +136,7 @@ export function useSetAutomationMode() {
       queryClient.invalidateQueries({ queryKey: ['farm_settings'] });
       queryClient.invalidateQueries({ queryKey: ['device-status'] });
       queryClient.invalidateQueries({ queryKey: ['device_status'] });
+      queryClient.invalidateQueries({ queryKey: ['device_health'] });
       queryClient.invalidateQueries({ queryKey: ['device-health'] });
     },
   });

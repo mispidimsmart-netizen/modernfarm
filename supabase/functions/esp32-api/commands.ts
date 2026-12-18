@@ -91,9 +91,15 @@ export async function getDeviceCommands(
 
   const { data: logData } = await logQuery;
 
-  // Mark pending log entries as 'sent'
-  if (logData && logData.length > 0) {
-    const pendingIds = logData.map((l: any) => l.command_id);
+  // Mark pending log entries matching claimed commands as 'sent'
+  const claimedCris = new Set((data || []).map((c: any) => c.client_request_id).filter(Boolean));
+  const claimedIds = new Set((data || []).map((c: any) => c.id).filter(Boolean));
+  const matchedLogRows = (logData || []).filter((l: any) =>
+    (l.client_request_id && claimedCris.has(l.client_request_id)) ||
+    (l.command_id && claimedIds.has(l.command_id))
+  );
+  if (matchedLogRows.length > 0) {
+    const pendingIds = matchedLogRows.map((l: any) => l.command_id);
     await supabase
       .from('device_command_log')
       .update({ status: 'sent', sent_at: new Date().toISOString() })
@@ -224,7 +230,7 @@ export async function acknowledgeCommands(
  * Body: { acks: [{ command_id: string, success: boolean, error?: string }] }
  */
 export async function acknowledgeCommandsV2(
-  body: { acks: { command_id?: string; client_request_id?: string; success: boolean; error?: string }[] },
+  body: { acks: { command_id?: string; client_request_id?: string; lease_token?: string | null; success: boolean; error?: string }[] },
   supabase: any,
   userId: string,
   boundDevice?: BoundDevice,
@@ -244,6 +250,29 @@ export async function acknowledgeCommandsV2(
       failed++;
       continue;
     }
+
+    // 1. Always enforce lease & close device_commands through complete_device_command RPC first
+    // when command_id is provided (covers stop_automation / handleManualControl rows too).
+    let rpcClosed = false;
+    if (ack.command_id) {
+      const rpcRes = await completeCommand(
+        supabase,
+        userId,
+        {
+          command_id: ack.command_id,
+          lease_token: ack.lease_token ?? null,
+          success: ack.success,
+          error: ack.error ?? null,
+        },
+        boundDevice,
+      );
+      rpcClosed = rpcRes === 'OK' || rpcRes === 'OK_NO_LEASE';
+      if (rpcRes.startsWith('LEASE_') || rpcRes === 'UNAUTHORIZED') {
+        failed++;
+        continue;
+      }
+    }
+
     const status = ack.success ? 'acked' : 'failed';
     let logUpdate = supabase
       .from('device_command_log')
@@ -255,7 +284,7 @@ export async function acknowledgeCommandsV2(
       .eq('user_id', userId);
     if (ack.client_request_id) {
       logUpdate = logUpdate.eq('client_request_id', ack.client_request_id);
-    } else {
+    } else if (ack.command_id) {
       logUpdate = logUpdate.eq('command_id', ack.command_id);
     }
     if (boundDevice?.device_name) logUpdate = logUpdate.eq('device_name', boundDevice.device_name);
@@ -263,62 +292,42 @@ export async function acknowledgeCommandsV2(
     if (boundDevice?.shed_id) logUpdate = logUpdate.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
     const { data: updatedLog, error } = await logUpdate.select('id');
 
-    if (error || !updatedLog || updatedLog.length === 0) {
-      console.error(`ACK error for ${ack.command_id}:`, error);
+    // Close device_commands by client_request_id as well if RPC wasn't invoked by UUID.
+    if (!rpcClosed) {
+      const nowIso = new Date().toISOString();
+      const mirror = ack.success
+        ? { executed: true, executed_at: nowIso, lease_token: null, failed_at: null, failure_reason: null }
+        : {
+          executed: true,
+          executed_at: nowIso,
+          lease_token: null,
+          failed_at: nowIso,
+          failure_reason: ack.error || 'DEVICE_REPORTED_FAILURE',
+        };
+      let legacyQuery = supabase
+        .from('device_commands')
+        .update(mirror)
+        .eq('user_id', userId)
+        .eq('executed', false);
+      if (ack.client_request_id) {
+        legacyQuery = legacyQuery.eq('client_request_id', ack.client_request_id);
+      } else if (ack.command_id) {
+        legacyQuery = legacyQuery.eq('id', ack.command_id);
+      }
+      if (boundDevice?.device_name) legacyQuery = legacyQuery.eq('device_name', boundDevice.device_name);
+      if (boundDevice?.farm_id) legacyQuery = legacyQuery.eq('farm_id', boundDevice.farm_id);
+      if (boundDevice?.shed_id) legacyQuery = legacyQuery.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
+      await legacyQuery;
+    }
+
+    if (error && !rpcClosed) {
+      console.error(`ACK error for ${ack.command_id || ack.client_request_id}:`, error);
+      failed++;
+    } else if ((!updatedLog || updatedLog.length === 0) && !rpcClosed) {
       failed++;
     } else {
       acked++;
     }
-
-    // Mirror the outcome onto legacy device_commands. A FAILED execution is
-    // closed too (with a reason) — leaving it pending let the device pick the
-    // very same command up again within the freshness window and re-toggle
-    // the relay.
-    {
-      let logLookup = supabase
-        .from('device_command_log')
-        .select('client_request_id, command_type, device_name, farm_id, shed_id')
-        .eq('user_id', userId);
-      if (ack.client_request_id) {
-        logLookup = logLookup.eq('client_request_id', ack.client_request_id);
-      } else {
-        logLookup = logLookup.eq('command_id', ack.command_id);
-      }
-      if (boundDevice?.device_name) logLookup = logLookup.eq('device_name', boundDevice.device_name);
-      if (boundDevice?.farm_id) logLookup = logLookup.eq('farm_id', boundDevice.farm_id);
-      if (boundDevice?.shed_id) logLookup = logLookup.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
-      const { data: logEntry } = await logLookup.maybeSingle();
-
-      if (logEntry) {
-        const nowIso = new Date().toISOString();
-        const mirror = ack.success
-          ? { executed: true, executed_at: nowIso, lease_token: null, failed_at: null, failure_reason: null }
-          : {
-            executed: true,
-            executed_at: nowIso,
-            lease_token: null,
-            failed_at: nowIso,
-            failure_reason: ack.error || 'DEVICE_REPORTED_FAILURE',
-          };
-        let legacyQuery = supabase
-          .from('device_commands')
-          .update(mirror)
-          .eq('user_id', userId)
-          .eq('executed', false);
-        if (logEntry.client_request_id) {
-          legacyQuery = legacyQuery.eq('client_request_id', logEntry.client_request_id);
-        } else {
-          // Legacy rows did not carry the idempotency key. Keep the old
-          // fallback narrow to the command id rather than all same-type rows.
-          legacyQuery = legacyQuery.eq('id', ack.command_id);
-        }
-        legacyQuery = legacyQuery.eq('device_name', logEntry.device_name);
-        if (logEntry.farm_id) legacyQuery = legacyQuery.eq('farm_id', logEntry.farm_id);
-        if (logEntry.shed_id) legacyQuery = legacyQuery.or(`shed_id.eq.${logEntry.shed_id},shed_id.is.null`);
-        await legacyQuery;
-      }
-    }
-
   }
 
   console.log(`ACK v2: ${acked} acked, ${failed} failed`);
@@ -369,12 +378,11 @@ export async function getCommandStatus(
     .from('device_command_log')
     .select('*')
     .eq('command_id', commandId)
-    .eq('user_id', userId)
-    .maybeSingle();
+    .eq('user_id', userId);
   if (boundDevice?.device_name) query = query.eq('device_name', boundDevice.device_name);
   if (boundDevice?.farm_id) query = query.eq('farm_id', boundDevice.farm_id);
   if (boundDevice?.shed_id) query = query.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
-  const { data, error } = await query;
+  const { data, error } = await query.limit(1).maybeSingle();
 
   if (error || !data) {
     return new Response(
@@ -400,15 +408,16 @@ export async function retryUnackedCommands(
   boundDevice?: BoundDevice,
 ) {
   const now = new Date();
-  const fiveSecondsAgo = new Date(now.getTime() - 5000).toISOString();
+  // Match COMMAND_LEASE_SECONDS (20s) so active leases are never stripped mid-execution.
+  const leaseExpiredBefore = new Date(now.getTime() - 20000).toISOString();
 
-  // Find commands that were sent > 5s ago and not yet acked
+  // Find commands that were sent > 20s ago and not yet acked
   let staleQuery = supabase
     .from('device_command_log')
     .select('*')
     .eq('user_id', userId)
     .eq('status', 'sent')
-    .lt('sent_at', fiveSecondsAgo)
+    .lt('sent_at', leaseExpiredBefore)
     .order('created_at', { ascending: true });
   if (boundDevice?.device_name) staleQuery = staleQuery.eq('device_name', boundDevice.device_name);
   if (boundDevice?.farm_id) staleQuery = staleQuery.eq('farm_id', boundDevice.farm_id);
@@ -427,15 +436,34 @@ export async function retryUnackedCommands(
 
   for (const cmd of (staleCommands || [])) {
     if (cmd.retry_count >= cmd.max_retries) {
-      // Max retries exceeded → mark expired
+      // Max retries exceeded → mark expired in log AND close device_commands so it is never re-delivered.
+      const nowIso = now.toISOString();
       let expireQuery = supabase
         .from('device_command_log')
-        .update({ status: 'expired', expired_at: now.toISOString() })
+        .update({ status: 'expired', expired_at: nowIso })
         .eq('id', cmd.id);
       if (boundDevice?.device_name) expireQuery = expireQuery.eq('device_name', boundDevice.device_name);
       if (boundDevice?.farm_id) expireQuery = expireQuery.eq('farm_id', boundDevice.farm_id);
       if (boundDevice?.shed_id) expireQuery = expireQuery.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
       await expireQuery;
+
+      let closeCmd = supabase
+        .from('device_commands')
+        .update({
+          executed: true,
+          executed_at: nowIso,
+          lease_token: null,
+          failed_at: nowIso,
+          failure_reason: 'MAX_RETRIES_EXCEEDED',
+        })
+        .eq('user_id', userId)
+        .eq('executed', false);
+      if (cmd.client_request_id) closeCmd = closeCmd.eq('client_request_id', cmd.client_request_id);
+      else if (cmd.command_id) closeCmd = closeCmd.eq('id', cmd.command_id);
+      if (boundDevice?.device_name) closeCmd = closeCmd.eq('device_name', boundDevice.device_name);
+      if (boundDevice?.farm_id) closeCmd = closeCmd.eq('farm_id', boundDevice.farm_id);
+      if (boundDevice?.shed_id) closeCmd = closeCmd.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
+      await closeCmd;
       expired++;
     } else {
       // Retry the same physical row. Inserting with the same

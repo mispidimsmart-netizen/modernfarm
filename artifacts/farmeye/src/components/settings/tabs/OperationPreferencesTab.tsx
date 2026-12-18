@@ -138,9 +138,18 @@ export function OperationPreferencesTab() {
     protection: 'auto',
   });
 
-  // Hydrate from DB
+  // Hydrate from DB (and reset cleanly when switching to a shed with no row)
   useEffect(() => {
-    if (!advSettings) return;
+    if (!advSettings) {
+      setControls({
+        ventilation: 'auto',
+        heating: 'auto',
+        cooling: 'auto',
+        comfort: 'auto',
+        protection: 'auto',
+      });
+      return;
+    }
     const s: any = advSettings;
     setControls({
       ventilation: (s.ventilation_preference as ControlLevel) || 'auto',

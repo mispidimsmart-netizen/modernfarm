@@ -9,11 +9,12 @@
  *
  * No settings, no finance, no AI panels — by design.
  */
-import { useState } from 'react';
+import { useState, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { Fan, Flame, Droplets, Lightbulb, Wheat, Skull, LogOut, Lock } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
+import { ShedContext } from '@/hooks/useSheds';
 import { useRealtimeSensorData, useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
 import { useSendDeviceCommand } from '@/hooks/useDeviceCommands';
 import {
@@ -41,6 +42,7 @@ interface RelayConfig {
 export function WorkerPage() {
   const { language } = useAuth();
   const { currentFarm, selectedFarmId } = useFarmContext();
+  const selectedShedId = useContext(ShedContext)?.selectedShedId ?? undefined;
   const unlocked = useIsWorkerUnlocked();
   const [version, setVersion] = useState(0); // force re-eval after unlock
   const isUnlocked = unlocked || version > 0; // local override after success
@@ -144,7 +146,7 @@ export function WorkerPage() {
                   </div>
                   <p className="mb-2 text-base font-bold text-foreground">{label[language]}</p>
                   <HoldToConfirmButton
-                    onConfirm={() => sendCmd.mutate({ commandType: key, commandValue: target })}
+                    onConfirm={() => sendCmd.mutate({ commandType: key, commandValue: target, shedId: selectedShedId })}
                     holdMs={700}
                     variant={target ? 'primary' : 'destructive'}
                     label={

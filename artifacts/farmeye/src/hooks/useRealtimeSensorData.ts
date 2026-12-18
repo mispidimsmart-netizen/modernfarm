@@ -186,10 +186,11 @@ export function useRealtimeSensorData() {
 export function useRealtimeDeviceStatus() {
   const instanceIdRef = useRef(Math.random().toString(36).slice(2));
   const { user } = useAuth();
-  const { data: initialStatus, isLoading } = useDeviceStatus();
+  const selectedFarmId = useSafeSelectedFarmId();
+  const selectedShedId = useSafeSelectedShedId();
+  const { data: initialStatus, isLoading } = useDeviceStatus(selectedShedId);
   const queryClient = useQueryClient();
   const browserOnline = useBrowserOnline();
-  const selectedFarmId = useSafeSelectedFarmId();
 
   // Tick every 15s so `ageMs`/`isDeviceOnline` recompute and the UI flips
   // from "অফলাইন" → "লাইভ" (or vice-versa) automatically as time passes,
@@ -212,10 +213,12 @@ export function useRealtimeDeviceStatus() {
     // AND to sensor_readings INSERTs — when the device wakes up the FIRST
     // signal is usually a new sensor row, which should immediately re-pull
     // device_status so the UI flips back to live.
-    const channelKey = selectedFarmId ?? user.id;
-    const dsFilter = selectedFarmId
-      ? `farm_id=eq.${selectedFarmId}`
-      : `user_id=eq.${user.id}`;
+    const channelKey = `${selectedFarmId ?? user.id}_${selectedShedId ?? 'all'}`;
+    const dsFilter = selectedShedId
+      ? `shed_id=eq.${selectedShedId}`
+      : selectedFarmId
+        ? `farm_id=eq.${selectedFarmId}`
+        : `user_id=eq.${user.id}`;
     const channel = supabase
       .channel(`device_status_${channelKey}_${instanceIdRef.current}`)
       .on(
@@ -265,7 +268,7 @@ export function useRealtimeDeviceStatus() {
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [user?.id, selectedFarmId, refreshDeviceStatus]);
+  }, [user?.id, selectedFarmId, selectedShedId, refreshDeviceStatus]);
 
   // When the browser flips back to "online", also force a refetch (covers
   // the case where the listener above mounted while already offline).

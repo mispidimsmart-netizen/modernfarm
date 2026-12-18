@@ -34,13 +34,14 @@ export function useActiveBatch() {
   });
 }
 
-// Fetch all batches
+// Fetch all batches for the active farm
 export function useBroilerBatches() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
 
   return useQuery({
-    queryKey: ['broiler-batches', user?.id],
-    queryFn: () => (user ? broilerApi.listBatches(user.id) : []),
+    queryKey: ['broiler-batches', user?.id, selectedFarmId],
+    queryFn: () => (user ? broilerApi.listBatches(user.id, selectedFarmId) : []),
     enabled: !!user,
   });
 }

@@ -149,13 +149,11 @@ export function useDeviceStatus(shedId?: string | null) {
       
       if (shedId) {
         query = query.eq('shed_id', shedId);
-      } else {
-        // Fallback: look for a record with null shed_id or just take the first one
-        // Better to encourage shedId usage
-        query = query.order('updated_at', { ascending: false });
       }
-
-      const { data, error } = await query.maybeSingle();
+      const { data, error } = await query
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
       if (error) throw error;
       return data as DeviceStatus;
     },
@@ -297,12 +295,12 @@ export function useLightingSchedule() {
     queryKey: ['lighting_schedule', user?.id, selectedFarmId],
     queryFn: async () => {
       if (!user) return null;
-      let q = supabase
-        .from('lighting_schedule')
-        .select('*')
-        .eq('user_id', user.id);
-      if (selectedFarmId) q = q.eq('farm_id', selectedFarmId);
-      const { data, error } = await q.maybeSingle();
+      let q = supabase.from('lighting_schedule').select('*');
+      q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
+      const { data, error } = await q
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
       if (error) throw error;
       return data as LightingSchedule;
     },
@@ -318,11 +316,8 @@ export function useUpdateLightingSchedule() {
   return useMutation({
     mutationFn: async (schedule: Partial<LightingSchedule>) => {
       if (!user) throw new Error('Not authenticated');
-      let q = supabase
-        .from('lighting_schedule')
-        .update(schedule)
-        .eq('user_id', user.id);
-      if (selectedFarmId) q = q.eq('farm_id', selectedFarmId);
+      let q = supabase.from('lighting_schedule').update(schedule);
+      q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
       const { error } = await q;
       if (error) throw error;
     },
@@ -348,13 +343,8 @@ export function useAlerts() {
     queryKey: ['alerts', user?.id, selectedFarmId, scopeShedId],
     queryFn: async () => {
       if (!user) return [];
-      let q = supabase
-        .from('alerts')
-        .select('*')
-        .eq('user_id', user.id);
-      if (selectedFarmId) {
-        q = q.or(`farm_id.eq.${selectedFarmId},farm_id.is.null`);
-      }
+      let q = supabase.from('alerts').select('*');
+      q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
       if (scopeShedId) {
         q = q.or(`shed_id.eq.${scopeShedId},shed_id.is.null`);
       }
@@ -371,15 +361,14 @@ export function useAlerts() {
 export function useAcknowledgeAlert() {
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
 
   return useMutation({
     mutationFn: async (id: string) => {
       if (!user) throw new Error('Not authenticated');
-      const { error } = await supabase
-        .from('alerts')
-        .update({ acknowledged: true })
-        .eq('id', id)
-        .eq('user_id', user.id);
+      let q = supabase.from('alerts').update({ acknowledged: true }).eq('id', id);
+      if (selectedFarmId) q = q.eq('farm_id', selectedFarmId);
+      const { error } = await q;
       if (error) throw error;
     },
     onSuccess: () => {

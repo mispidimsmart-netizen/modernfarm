@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useRealtimeInstanceId } from '@/lib/realtimeChannel';
 
 export interface DeviceHealth {
@@ -76,19 +77,20 @@ type DeviceTokenUpdate = Partial<Pick<
   'device_name' | 'shed_id' | 'is_active' | 'mqtt_enabled'
 >>;
 
-// Fetch all device tokens for a user
+// Fetch all device tokens for the active farm (fallback to user if no farm selected)
 export function useDeviceTokens() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   
   return useQuery({
-    queryKey: ['device_tokens', user?.id],
+    queryKey: ['device_tokens', user?.id, selectedFarmId],
     queryFn: async () => {
       if (!user) return [];
-      const { data, error } = await supabase
+      let q = supabase
         .from('device_tokens')
-        .select('id, user_id, device_name, shed_id, is_active, last_seen_at, created_at, mqtt_enabled, secret_version')
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false });
+        .select('id, user_id, device_name, shed_id, is_active, last_seen_at, created_at, mqtt_enabled, secret_version');
+      q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
+      const { data, error } = await q.order('created_at', { ascending: false });
       if (error) throw error;
       return data as DeviceToken[];
     },
@@ -96,20 +98,21 @@ export function useDeviceTokens() {
   });
 }
 
-// Fetch device health for all devices
+// Fetch device health for all devices in the active farm
 export function useAllDeviceHealth() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const queryClient = useQueryClient();
   
   const query = useQuery({
-    queryKey: ['device_health', user?.id],
+    queryKey: ['device_health', user?.id, selectedFarmId],
     queryFn: async () => {
       if (!user) return [];
-      const { data, error } = await supabase
+      let q = supabase
         .from('device_health')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('last_seen_at', { ascending: false });
+        .select('*');
+      q = selectedFarmId ? q.eq('farm_id', selectedFarmId) : q.eq('user_id', user.id);
+      const { data, error } = await q.order('last_seen_at', { ascending: false });
       if (error) throw error;
       return data as DeviceHealth[];
     },
@@ -142,15 +145,17 @@ export function useAllDeviceHealth() {
       }, wait);
     };
 
+    const channelScope = selectedFarmId ?? user.id;
+    const dhFilter = selectedFarmId ? `farm_id=eq.${selectedFarmId}` : `user_id=eq.${user.id}`;
     const channel = supabase
-      .channel(`device_health_${user.id}_${rtId}`)
+      .channel(`device_health_${channelScope}_${rtId}`)
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'device_health',
-          filter: `user_id=eq.${user.id}`,
+          filter: dhFilter,
         },
         scheduleInvalidate,
       )
@@ -160,7 +165,7 @@ export function useAllDeviceHealth() {
       if (timer) clearTimeout(timer);
       supabase.removeChannel(channel);
     };
-  }, [user?.id, queryClient]);
+  }, [user?.id, selectedFarmId, queryClient, rtId]);
 
   return query;
 }
@@ -168,23 +173,27 @@ export function useAllDeviceHealth() {
 export function useAddDeviceToken() {
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   
   return useMutation({
     mutationFn: async (device: { device_name: string; shed_id?: string }) => {
       if (!user) throw new Error('Not authenticated');
-      
-      const { data: farm, error: farmError } = await supabase
-        .from('farms')
-        .select('id')
-        .eq('owner_id', user.id)
-        .eq('is_active', true)
-        .limit(1)
-        .maybeSingle();
-      if (farmError) throw farmError;
-      if (!farm) throw new Error('No active owned farm found');
+      let targetFarmId = selectedFarmId;
+      if (!targetFarmId) {
+        const { data: farm, error: farmError } = await supabase
+          .from('farms')
+          .select('id')
+          .eq('owner_id', user.id)
+          .eq('is_active', true)
+          .limit(1)
+          .maybeSingle();
+        if (farmError) throw farmError;
+        targetFarmId = farm?.id ?? null;
+      }
+      if (!targetFarmId) throw new Error('No active farm found');
 
       const { data, error } = await supabase.rpc('create_legacy_device_token', {
-        _farm_id: farm.id,
+        _farm_id: targetFarmId,
         _shed_id: device.shed_id || undefined,
         _device_name: device.device_name,
       });

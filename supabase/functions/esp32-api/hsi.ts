@@ -112,13 +112,15 @@ export async function applyHSIAutomation(
       case 'HIGH':
         updates.desired_fan_on = true;
         updates.desired_fan_speed = 'HIGH';
-        console.log(`⚠️ [Shed: ${shedId || 'default'}] HSI HIGH (${hsi.toFixed(1)}) → desired: Fan HIGH`);
+        updates.desired_alarm_on = false;
+        console.log(`⚠️ [Shed: ${shedId || 'default'}] HSI HIGH (${hsi.toFixed(1)}) → desired: Fan HIGH, Alarm OFF`);
         break;
 
       case 'MILD':
         updates.desired_fan_on = true;
         updates.desired_fan_speed = 'LOW';
-        console.log(`🌡️ [Shed: ${shedId || 'default'}] HSI MILD (${hsi.toFixed(1)}) → desired: Fan LOW`);
+        updates.desired_alarm_on = false;
+        console.log(`🌡️ [Shed: ${shedId || 'default'}] HSI MILD (${hsi.toFixed(1)}) → desired: Fan LOW, Alarm OFF`);
         break;
 
       case 'NORMAL':

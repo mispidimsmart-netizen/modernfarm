@@ -4,7 +4,7 @@ import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useSheds } from './useSheds';
-import { useAllDeviceHealth, DeviceHealth } from './useDeviceHealth';
+import { DeviceHealth } from './useDeviceHealth';
 import { isDeviceOnline } from '@/lib/deviceFreshness';
 import { deriveManualMode } from '@/lib/manualMode';
 import { calculateHSI, HSI_THRESHOLDS_BY_FLOCK, DEFAULT_HSI_THRESHOLDS } from '@/lib/heatStressIndex';
@@ -48,39 +48,52 @@ export function useMultiShedData() {
   const { user } = useAuth();
   const scopeFarmId = useSensorScopeFarmId();
   const { data: sheds } = useSheds();
-  const { data: allDeviceHealth } = useAllDeviceHealth();
-  
+  const shedIdKey = (sheds ?? []).map(s => s.id).join(',');
+
   return useQuery({
-    queryKey: ['multi-shed-overview', user?.id, scopeFarmId, sheds?.length],
+    queryKey: ['multi-shed-overview', user?.id, scopeFarmId, shedIdKey],
     queryFn: async (): Promise<ShedOverview[]> => {
       if (!user || !sheds || sheds.length === 0) return [];
       
       const shedIds = sheds.map(s => s.id);
       
-      // Fetch latest sensor readings, device status, and farm automation mode in parallel
-      const [readingsRes, statusRes, settingsRes] = await Promise.all([
-        supabase
-          .from('sensor_readings')
-          .select('*')
-          .match(sensorScope(user.id, scopeFarmId))
-          .in('shed_id', shedIds)
-          .order('recorded_at', { ascending: false })
-          .limit(100),
+      // Fetch latest reading per shed (avoids noisy sheds starving quiet ones),
+      // device_status, device_health, and farm automation mode in parallel
+      const [perShedReadings, statusRes, healthRes, settingsRes] = await Promise.all([
+        Promise.all(
+          shedIds.map((id) =>
+            supabase
+              .from('sensor_readings')
+              .select('*')
+              .match(sensorScope(user.id, scopeFarmId))
+              .eq('shed_id', id)
+              .order('recorded_at', { ascending: false })
+              .limit(1)
+              .maybeSingle()
+          )
+        ),
         supabase
           .from('device_status')
           .select('shed_id, manual_override, desired_manual_override')
           .match(sensorScope(user.id, scopeFarmId))
           .in('shed_id', shedIds),
         supabase
+          .from('device_health')
+          .select('*')
+          .match(scopeFarmId ? { farm_id: scopeFarmId } : { user_id: user.id })
+          .order('last_seen_at', { ascending: false }),
+        supabase
           .from('farm_settings')
           .select('automation_mode')
           .match(scopeFarmId ? { farm_id: scopeFarmId } : { user_id: user.id })
+          .limit(1)
           .maybeSingle(),
       ]);
 
-      if (readingsRes.error) throw readingsRes.error;
-      const readings = readingsRes.data;
+      const firstErr = perShedReadings.find((r) => r.error)?.error;
+      if (firstErr) throw firstErr;
       const statusRows = statusRes.error ? [] : (statusRes.data || []);
+      const allDeviceHealth = (healthRes.error ? [] : (healthRes.data || [])) as DeviceHealth[];
       const farmSettings = settingsRes.error ? null : settingsRes.data;
 
       const statusByShed: Record<string, { manual_override?: boolean | null; desired_manual_override?: boolean | null }> = {};
@@ -88,13 +101,11 @@ export function useMultiShedData() {
         if (row.shed_id) statusByShed[row.shed_id] = row;
       }
 
-      // Group readings by shed and get latest
-      const latestByShed: Record<string, NonNullable<typeof readings>[0]> = {};
-      for (const reading of readings || []) {
-        if (reading.shed_id && !latestByShed[reading.shed_id]) {
-          latestByShed[reading.shed_id] = reading;
-        }
-      }
+      const latestByShed: Record<string, NonNullable<(typeof perShedReadings)[0]['data']>> = {};
+      shedIds.forEach((id, idx) => {
+        const row = perShedReadings[idx]?.data;
+        if (row) latestByShed[id] = row;
+      });
       
       // Build shed overviews
       return sheds.map(shed => {

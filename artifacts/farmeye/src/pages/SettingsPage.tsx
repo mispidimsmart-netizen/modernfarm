@@ -1,11 +1,11 @@
-import { useState, lazy, Suspense } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import { motion } from 'framer-motion';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { 
   Bell, BellOff, Settings, User, Shield, Crown, Users, Home, BarChart3, Cpu, ChevronDown, Download, Building2, QrCode
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { useProfile, useUpdateProfile } from '@/hooks/useFarmData';
 import { useUserRole } from '@/hooks/useUserRole';
@@ -86,7 +86,24 @@ export function SettingsPage() {
   const displayPhone = user?.email?.endsWith('@phone.layerfarm.app')
     ? user.email.split('@')[0]
     : '';
-  const [activeTab, setActiveTab] = useState('farm-setup');
+  const VALID_TABS = new Set(['farm-setup', 'operation', 'reports', 'device', 'traceability']);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const [activeTab, setActiveTabState] = useState(
+    initialTab && VALID_TABS.has(initialTab) ? initialTab : 'farm-setup'
+  );
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab && VALID_TABS.has(paramTab) && paramTab !== activeTab) {
+      setActiveTabState(paramTab);
+    }
+  }, [searchParams, activeTab]);
+  const setActiveTab = (tab: string) => {
+    setActiveTabState(tab);
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tab);
+    setSearchParams(next, { replace: true });
+  };
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
 
   const handlePushToggle = async () => {
@@ -276,8 +293,8 @@ export function SettingsPage() {
             </Card>
           )}
 
-          {/* Main Settings Tabs — visible to all; non-editors get a read-only overlay */}
-          <div className={!canEditSettings ? 'pointer-events-none opacity-60 select-none' : ''} aria-disabled={!canEditSettings}>
+          {/* Main Settings Tabs — tabs remain clickable for viewers; contents are read-only */}
+          <div>
           {(canEditSettings || !permissionsLoading) && (
             <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
               <TabsList className="grid w-full grid-cols-5 mb-4 h-auto p-1 gap-1 bg-muted/60 rounded-xl">
@@ -317,6 +334,8 @@ export function SettingsPage() {
                   <span>{language === 'bn' ? 'ট্রেস' : 'Trace'}</span>
                 </TabsTrigger>
               </TabsList>
+
+              <div className={!canEditSettings ? 'pointer-events-none opacity-60 select-none' : ''} aria-disabled={!canEditSettings}>
 
 
               <TabsContent value="farm-setup" className="space-y-4">
@@ -420,6 +439,7 @@ export function SettingsPage() {
               <TabsContent value="traceability">
                 <Suspense fallback={<TabFallback />}><TraceabilityTab /></Suspense>
               </TabsContent>
+              </div>
 
             </Tabs>
           )}

@@ -130,7 +130,8 @@ function runAutomationRules(
     hsi_moderate_threshold: number;
     hsi_severe_threshold: number;
     hsi_emergency_threshold: number;
-  }
+  },
+  flockType: string | null = null,
 ): AutomationAction {
   const { temperature, humidity, ammonia, powerOn } = sensorData;
   
@@ -173,7 +174,7 @@ function runAutomationRules(
   // ========================================
   // RULE 2: HEAT STRESS INDEX (PRIMARY DECISION)
   // ========================================
-  const hsiResult = getHSIResult(temperature, humidity, resolveHSIBands(settings));
+  const hsiResult = getHSIResult(temperature, humidity, resolveHSIBands(settings, flockType));
   
   // Apply HSI-based fan speed
   if (hsiResult.level !== 'normal') {
@@ -235,12 +236,11 @@ async function detectAndMarkStaleDevices(
   const results: StaleDeviceResult[] = [];
   
   try {
-    // Get all devices for this user
+    // Get all devices for this farm (or user fallback)
     let devicesQuery = supabase
       .from('device_health')
-      .select('id, device_token_id, farm_id, shed_id, last_cloud_sync_at, failsafe_mode, is_online')
-      .eq('user_id', userId);
-    if (farmId) devicesQuery = devicesQuery.eq('farm_id', farmId);
+      .select('id, device_token_id, farm_id, shed_id, last_cloud_sync_at, failsafe_mode, is_online');
+    devicesQuery = farmId ? devicesQuery.eq('farm_id', farmId) : devicesQuery.eq('user_id', userId);
     const { data: devices } = await devicesQuery;
     
     if (!devices || devices.length === 0) {
@@ -275,15 +275,17 @@ async function detectAndMarkStaleDevices(
         
         // Also update device_status mode
         if (device.shed_id) {
-          await supabase
+          let statusUpd = supabase
             .from('device_status')
             .update({
               mode: 'FAIL_SAFE',
               last_cloud_sync: device.last_cloud_sync_at,
             })
-            .eq('user_id', userId)
-            .eq('farm_id', device.farm_id)
             .eq('shed_id', device.shed_id);
+          statusUpd = device.farm_id
+            ? statusUpd.eq('farm_id', device.farm_id)
+            : statusUpd.eq('user_id', userId);
+          await statusUpd;
         }
         
         results.push({
@@ -375,15 +377,18 @@ async function executeAutomationForShed(
     alert_created: false,
   };
 
-  // Resolve farm_id from shed (multi-farm safety).
+  // Resolve farm_id and farm_type from shed (multi-farm safety).
   let farm_id: string | null = ctx.farm_id ?? null;
-  if (!farm_id && shed_id) {
+  let flockType: string | null = null;
+  if (shed_id) {
     const { data: shedRow } = await supabase
       .from('sheds')
-      .select('farm_id')
+      .select('farm_id, farm_type')
       .eq('id', shed_id)
+      .limit(1)
       .maybeSingle();
-    farm_id = shedRow?.farm_id ?? null;
+    if (!farm_id) farm_id = shedRow?.farm_id ?? null;
+    flockType = shedRow?.farm_type ?? null;
   }
   base.farm_id = farm_id;
 
@@ -403,10 +408,9 @@ async function executeAutomationForShed(
   let sensorQuery = supabase
     .from('sensor_readings')
     .select('temperature, humidity, ammonia, recorded_at')
-    .eq('user_id', user_id)
     .order('recorded_at', { ascending: false })
     .limit(1);
-  if (farm_id) sensorQuery = sensorQuery.eq('farm_id', farm_id);
+  sensorQuery = farm_id ? sensorQuery.eq('farm_id', farm_id) : sensorQuery.eq('user_id', user_id);
   if (shed_id) sensorQuery = sensorQuery.eq('shed_id', shed_id);
   const { data: sensorRows } = await sensorQuery;
 
@@ -442,8 +446,9 @@ async function executeAutomationForShed(
       'manual_override, desired_manual_override, power_on, updated_at, mode, ' +
       'desired_fan_expires_at, desired_alarm_expires_at',
     )
-    .eq('user_id', user_id);
-  if (farm_id) dsQuery = dsQuery.eq('farm_id', farm_id);
+    .order('updated_at', { ascending: false })
+    .limit(1);
+  dsQuery = farm_id ? dsQuery.eq('farm_id', farm_id) : dsQuery.eq('user_id', user_id);
   if (shed_id) dsQuery = dsQuery.eq('shed_id', shed_id);
   const { data: deviceStatus } = await dsQuery.maybeSingle();
 
@@ -451,9 +456,8 @@ async function executeAutomationForShed(
   // false, so the cloud stays silent while the board is in survival cycles.
   let esmQuery = supabase
     .from('safety_status')
-    .select('emergency_active, survival_mode')
-    .eq('user_id', user_id);
-  if (farm_id) esmQuery = esmQuery.eq('farm_id', farm_id);
+    .select('emergency_active, survival_mode');
+  esmQuery = farm_id ? esmQuery.eq('farm_id', farm_id) : esmQuery.eq('user_id', user_id);
   if (shed_id) esmQuery = esmQuery.eq('shed_id', shed_id);
   const { data: safetyRow } = await esmQuery.limit(1).maybeSingle();
 
@@ -496,9 +500,10 @@ async function executeAutomationForShed(
       hsi_severe_threshold: settings.hsi_severe_threshold,
       hsi_emergency_threshold: settings.hsi_emergency_threshold,
     },
+    flockType,
   );
 
-  const hsiResult = getHSIResult(temperature, humidity, resolveHSIBands(settings));
+  const hsiResult = getHSIResult(temperature, humidity, resolveHSIBands(settings, flockType));
 
   let mutations = 0;
   if (gate.allow) {
@@ -522,7 +527,6 @@ async function executeAutomationForShed(
     let updateQuery = supabase
       .from('device_status')
       .update(desired)
-      .eq('user_id', user_id)
       .eq('farm_id', farm_id);
     if (shed_id) updateQuery = updateQuery.eq('shed_id', shed_id);
     const { error: updErr } = await updateQuery;
@@ -669,6 +673,18 @@ Deno.serve(async (req) => {
       if (!user_id) {
         return json({ success: false, error: 'user_id required' }, 400);
       }
+      if (callerUserId && bodyFarmId) {
+        const { data: canChangeHw } = await supabase.rpc('can_change_hardware', {
+          _user_id: callerUserId,
+          _farm_id: bodyFarmId,
+        });
+        if (canChangeHw !== true) {
+          return json({ success: false, error: 'forbidden: hardware control permission required' }, 403);
+        }
+      }
+      if (!shed_id) {
+        return json({ success: false, error: 'shed_id required for run-automation; use run-all for farm-wide execution' }, 400);
+      }
 
       const result = await executeAutomationForShed(supabase, {
         user_id,
@@ -705,40 +721,36 @@ Deno.serve(async (req) => {
         );
       }
 
-      // Get all sheds
+      // Get all sheds (farm-scoped when bodyFarmId provided)
       let shedsQuery = supabase
         .from('sheds')
-        .select('id, farm_id, name, name_en, is_active')
-        .eq('user_id', user_id);
-      if (bodyFarmId) shedsQuery = shedsQuery.eq('farm_id', bodyFarmId);
+        .select('id, farm_id, name, name_en, is_active, farm_type');
+      shedsQuery = bodyFarmId ? shedsQuery.eq('farm_id', bodyFarmId) : shedsQuery.eq('user_id', user_id);
       const { data: sheds } = await shedsQuery;
       const scopedSheds = sheds || [];
 
       // Get device health for all sheds
       let healthQuery = supabase
         .from('device_health')
-        .select('*')
-        .eq('user_id', user_id);
-      if (bodyFarmId) healthQuery = healthQuery.eq('farm_id', bodyFarmId);
+        .select('*');
+      healthQuery = bodyFarmId ? healthQuery.eq('farm_id', bodyFarmId) : healthQuery.eq('user_id', user_id);
       const { data: deviceHealth } = await healthQuery;
 
       // ★ FIX #1: read sensor_readings (not sensor_logs which is empty/legacy)
       let sensorQuery = supabase
         .from('sensor_readings')
         .select('shed_id, temperature, humidity, ammonia, recorded_at')
-        .eq('user_id', user_id)
         .order('recorded_at', { ascending: false })
         .limit(50);
-      if (bodyFarmId) sensorQuery = sensorQuery.eq('farm_id', bodyFarmId);
+      sensorQuery = bodyFarmId ? sensorQuery.eq('farm_id', bodyFarmId) : sensorQuery.eq('user_id', user_id);
       const { data: sensorData } = await sensorQuery;
 
       // Get settings
       let settingsQuery = supabase
         .from('farm_settings')
-        .select('*')
-        .eq('user_id', user_id);
-      if (bodyFarmId) settingsQuery = settingsQuery.eq('farm_id', bodyFarmId);
-      const { data: settings } = await settingsQuery.maybeSingle();
+        .select('*');
+      settingsQuery = bodyFarmId ? settingsQuery.eq('farm_id', bodyFarmId) : settingsQuery.eq('user_id', user_id);
+      const { data: settings } = await settingsQuery.limit(1).maybeSingle();
 
       // Build status per shed
       const shedStatus = scopedSheds.map(shed => {
@@ -751,7 +763,7 @@ Deno.serve(async (req) => {
           hsiResult = getHSIResult(
             latestSensor.temperature,
             latestSensor.humidity,
-            resolveHSIBands(settings)
+            resolveHSIBands(settings, shed.farm_type)
           );
         }
 
@@ -814,9 +826,8 @@ Deno.serve(async (req) => {
       // Also run check for all sheds status
       let healthQuery = supabase
         .from('device_health')
-        .select('shed_id, failsafe_mode, is_online, last_cloud_sync_at, mode')
-        .eq('user_id', user_id);
-      if (bodyFarmId) healthQuery = healthQuery.eq('farm_id', bodyFarmId);
+        .select('shed_id, failsafe_mode, is_online, last_cloud_sync_at, mode');
+      healthQuery = bodyFarmId ? healthQuery.eq('farm_id', bodyFarmId) : healthQuery.eq('user_id', user_id);
       const { data: deviceHealth } = await healthQuery;
 
       const summary = {
@@ -851,6 +862,15 @@ Deno.serve(async (req) => {
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
+      if (callerUserId && bodyFarmId) {
+        const { data: canChangeHw } = await supabase.rpc('can_change_hardware', {
+          _user_id: callerUserId,
+          _farm_id: bodyFarmId,
+        });
+        if (canChangeHw !== true) {
+          return json({ success: false, error: 'forbidden: hardware control permission required' }, 403);
+        }
+      }
 
       console.log(`[Run All] Starting full automation cycle for user ${user_id}`);
 
@@ -861,9 +881,8 @@ Deno.serve(async (req) => {
       let shedsQuery = supabase
         .from('sheds')
         .select('id, name, farm_id')
-        .eq('user_id', user_id)
         .eq('is_active', true);
-      if (bodyFarmId) shedsQuery = shedsQuery.eq('farm_id', bodyFarmId);
+      shedsQuery = bodyFarmId ? shedsQuery.eq('farm_id', bodyFarmId) : shedsQuery.eq('user_id', user_id);
       const { data: sheds } = await shedsQuery;
 
       // Step 3: Run REAL automation for each online shed through the shared

@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useToast } from './use-toast';
 import { useSendDeviceCommand } from './useDeviceCommands';
 
@@ -53,16 +54,17 @@ export interface CalibrationData {
 
 export function useCalibrationData(deviceTokenId?: string) {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
 
   return useQuery({
-    queryKey: ['device-calibration', user?.id, deviceTokenId],
+    queryKey: ['device-calibration', user?.id, selectedFarmId, deviceTokenId],
     queryFn: async () => {
       if (!user) return null;
 
       let query = supabase
         .from('device_calibration')
-        .select('*')
-        .eq('user_id', user.id);
+        .select('*');
+      query = selectedFarmId ? query.eq('farm_id', selectedFarmId) : query.eq('user_id', user.id);
 
       if (deviceTokenId) {
         query = query.eq('device_token_id', deviceTokenId);
@@ -80,6 +82,7 @@ export function useCalibrationData(deviceTokenId?: string) {
 export function useSaveCalibration() {
   const queryClient = useQueryClient();
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { toast } = useToast();
 
   return useMutation({
@@ -89,6 +92,7 @@ export function useSaveCalibration() {
       const payload = {
         ...data,
         user_id: user.id,
+        ...(selectedFarmId ? { farm_id: selectedFarmId } : {}),
         updated_at: new Date().toISOString(),
       };
 
@@ -124,6 +128,7 @@ export function useSaveCalibration() {
 
 export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { toast } = useToast();
   const sendCommandMutation = useSendDeviceCommand();
   const { data: existingData, isLoading } = useCalibrationData(deviceTokenId);
@@ -132,7 +137,7 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
   // Helper to send device commands
   const sendCommand = async (commandType: 'fan' | 'light' | 'alarm' | 'heater' | 'exhaust_fan' | 'manual_override', value: boolean) => {
     const type = commandType === 'exhaust_fan' ? 'fan' : commandType;
-    await sendCommandMutation.mutateAsync({ commandType: type as any, commandValue: value });
+    await sendCommandMutation.mutateAsync({ commandType: type as any, commandValue: value, shedId });
   };
 
   const [currentStep, setCurrentStep] = useState<CalibrationStep>('dimensions');
@@ -190,8 +195,8 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
     if (!user) return;
 
     try {
-      // Update farm_settings with the defaults
-      const { error } = await supabase
+      // Update farm_settings with the defaults (scoped to selectedFarmId when present)
+      let settingsUpd = supabase
         .from('farm_settings')
         .update({
           temperature_min: defaults.temp_min,
@@ -204,24 +209,21 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
           fan_medium_temp_min: defaults.fan_medium_temp_min,
           fan_medium_temp_max: defaults.fan_medium_temp_max,
           fan_high_temp_min: defaults.fan_high_temp_min,
-        })
-        .eq('user_id', user.id);
+        });
+      settingsUpd = selectedFarmId
+        ? settingsUpd.eq('farm_id', selectedFarmId)
+        : settingsUpd.eq('user_id', user.id);
+      const { error } = await settingsUpd;
 
       if (error) throw error;
 
-      // Update advanced_automation_settings for heater
-      const { error: heaterError } = await supabase
-        .from('advanced_automation_settings')
-        .upsert({
-          user_id: user.id,
-          shed_id: shedId,
-          heater_on_temp: defaults.heater_on_temp,
-          heater_off_temp: defaults.heater_off_temp,
-          heater_enabled: true,
-        }, { onConflict: 'user_id,shed_id' });
+      // Update advanced_automation_settings for heater (farm/shed-scoped)
+      let advSel = supabase.from('advanced_automation_settings').select('id');
+      advSel = selectedFarmId ? advSel.eq('farm_id', selectedFarmId) : advSel.eq('user_id', user.id);
+      advSel = shedId ? advSel.eq('shed_id', shedId) : advSel.is('shed_id', null);
+      const { data: existingAdv } = await advSel.limit(1).maybeSingle();
 
-      if (heaterError) {
-        // If upsert with composite key fails, try simple insert/update
+      if (existingAdv?.id) {
         await supabase
           .from('advanced_automation_settings')
           .update({
@@ -229,7 +231,18 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
             heater_off_temp: defaults.heater_off_temp,
             heater_enabled: true,
           })
-          .eq('user_id', user.id);
+          .eq('id', existingAdv.id);
+      } else {
+        await supabase
+          .from('advanced_automation_settings')
+          .insert({
+            user_id: user.id,
+            farm_id: selectedFarmId ?? null,
+            shed_id: shedId ?? null,
+            heater_on_temp: defaults.heater_on_temp,
+            heater_off_temp: defaults.heater_off_temp,
+            heater_enabled: true,
+          });
       }
 
       toast({
@@ -244,7 +257,7 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
         variant: 'destructive',
       });
     }
-  }, [user, shedId, toast, language]);
+  }, [user, selectedFarmId, shedId, toast, language]);
 
   // Step 2: Fan direction test
   const runFanDirectionTest = useCallback(async () => {

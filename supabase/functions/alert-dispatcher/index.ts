@@ -253,28 +253,40 @@ Deno.serve(async (req) => {
       .from("alert_rules")
       .select("farm_id")
       .eq("enabled", true);
-    const farmIds = Array.from(new Set((farms ?? []).map((r: any) => r.farm_id)));
-    for (const fid of farmIds) {
+    const ruleFarmIds = Array.from(new Set((farms ?? []).map((r: any) => r.farm_id).filter(Boolean)));
+    for (const fid of ruleFarmIds) {
       const { data, error } = await supa.rpc("evaluate_alert_rules", { _farm_id: fid });
       if (!error && typeof data === "number") evalCount += data;
     }
 
-    // 2. Pick recent alerts; each channel is claimed independently below.
-    // Bound each farm independently so one noisy tenant cannot starve every
-    // other farm's life-safety notifications from the cron delivery window.
+    // 2. Discover farms with recent unacknowledged alerts (including ruleless
+    // sensor/HSI/power alerts) and evaluate each farm fairly without FIFO starvation.
     const recentCutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    const perFarm = await Promise.all(farmIds.filter(Boolean).map(async (farmId) => {
+    const { data: recentAlertFarms } = await supa
+      .from("alerts")
+      .select("farm_id")
+      .eq("acknowledged", false)
+      .gte("created_at", recentCutoff)
+      .limit(200);
+    const farmIds = Array.from(
+      new Set([
+        ...ruleFarmIds,
+        ...(recentAlertFarms ?? []).map((r: any) => r.farm_id).filter(Boolean),
+      ]),
+    );
+    const perFarm = await Promise.all(farmIds.map(async (farmId) => {
       const { data } = await supa
         .from("alerts")
-        .select("id, farm_id, user_id, severity, message_bn, message, rule_id, alert_type, created_at")
+        .select("id, farm_id, user_id, severity, message_bn, message, rule_id, alert_type, created_at, acknowledged")
         .eq("farm_id", farmId)
+        .eq("acknowledged", false)
         .gte("created_at", recentCutoff)
-        .order("created_at", { ascending: true })
+        .order("created_at", { ascending: false })
         .limit(25);
       return data ?? [];
     }));
     pending = perFarm.flat().sort((a, b) =>
-      String(a.created_at).localeCompare(String(b.created_at))
+      String(b.created_at).localeCompare(String(a.created_at))
     );
   }
 
@@ -286,11 +298,24 @@ Deno.serve(async (req) => {
       ? await supa.from("alert_rules").select("*").eq("id", a.rule_id).maybeSingle()
       : { data: null };
     const { data: cfg } = await supa
-      .from("alert_channel_config").select("*").eq("farm_id", a.farm_id).maybeSingle();
+      .from("alert_channel_config").select("*").eq("farm_id", a.farm_id).limit(1).maybeSingle();
+    const { data: userPrefs } = await supa
+      .from("notification_preferences")
+      .select("sms_optin_status, whatsapp_optin_status")
+      .eq("user_id", a.user_id)
+      .eq("farm_id", a.farm_id)
+      .limit(1)
+      .maybeSingle();
 
-    const channels = rule?.channels ?? { push: true, in_app: true, sms: false, whatsapp: false };
+    const channels = rule?.channels ?? {
+      in_app: true,
+      push: cfg?.push_enabled ?? true,
+      sms: cfg?.sms_enabled ?? false,
+      whatsapp: cfg?.whatsapp_enabled ?? false,
+    };
     const quiet = isInQuietHours(cfg?.quiet_hours_start, cfg?.quiet_hours_end);
     const normalizedSeverity = normalizeSeverity(a.severity);
+    const prefSeverity = normalizedSeverity === "critical" ? "critical" : "medium";
     const isCritical = normalizedSeverity === "critical";
     const bypassQuiet = isCritical && (cfg?.critical_bypass_quiet_hours ?? true);
 
@@ -299,7 +324,7 @@ Deno.serve(async (req) => {
       const { data, error } = await supa.rpc("should_deliver_notification", {
         _user_id: a.user_id,
         _farm_id: a.farm_id,
-        _severity: normalizedSeverity,
+        _severity: prefSeverity,
         _channel: channel,
       });
       if (error) return true; // fail-open: don't lose alerts on RPC error
@@ -368,7 +393,7 @@ Deno.serve(async (req) => {
         await deliver("sms", cfg.phone_e164, async () => ({ status: "skipped_quiet" }));
       } else if (!(await checkUserPref("sms"))) {
         await deliver("sms", cfg.phone_e164, async () => ({ status: "skipped_disabled" }));
-      } else if (cfg?.sms_optin_status === "opted_out") {
+      } else if (userPrefs?.sms_optin_status === "opted_out") {
         await deliver("sms", cfg.phone_e164, async () => ({ status: "skipped_disabled" }));
       } else {
         await deliver("sms", cfg.phone_e164, async () => {
@@ -391,7 +416,7 @@ Deno.serve(async (req) => {
         await deliver("whatsapp", waNumber, async () => ({ status: "skipped_quiet" }));
       } else if (!(await checkUserPref("whatsapp"))) {
         await deliver("whatsapp", waNumber, async () => ({ status: "skipped_disabled" }));
-      } else if (cfg?.whatsapp_optin_status === "opted_out") {
+      } else if (userPrefs?.whatsapp_optin_status === "opted_out") {
         await deliver("whatsapp", waNumber, async () => ({ status: "skipped_disabled" }));
       } else {
         await deliver("whatsapp", waNumber, async () => {
@@ -405,6 +430,45 @@ Deno.serve(async (req) => {
             releaseBeforeSubmit: r.beforeSubmit === true,
           };
         });
+      }
+    }
+
+    // Escalation SMS for unacknowledged critical alerts past escalation_minutes
+    const escMinutes = Number(cfg?.escalation_minutes ?? 0);
+    const escPhone = cfg?.escalation_phone_e164;
+    if (
+      !resendAlertId &&
+      isCritical &&
+      a.acknowledged !== true &&
+      escMinutes > 0 &&
+      escPhone &&
+      a.created_at &&
+      (Date.now() - new Date(a.created_at).getTime() >= escMinutes * 60_000)
+    ) {
+      const escKey = `v8:esc:${a.id}:sms`;
+      const { data: escClaimToken, error: escClaimErr } = await supa.rpc("claim_v8_alert_delivery", {
+        p_alert_id: a.id,
+        p_farm_id: a.farm_id,
+        p_channel: "sms",
+        p_delivery_key: escKey,
+        p_is_escalation: true,
+      });
+      if (!escClaimErr && typeof escClaimToken === "string") {
+        const escBody = `🚨 এসকেলেশন সতর্কতা (${escMinutes} মিনিট অ-স্বীকৃত):\n${a.message_bn || a.message}`;
+        const r = await sendTwilio(escPhone, escBody, TWILIO_FROM_SMS, false);
+        if (r.beforeSubmit) {
+          await releaseDelivery(supa, escKey, escClaimToken);
+        } else {
+          await completeDelivery(
+            supa,
+            escKey,
+            escClaimToken,
+            r.ok ? "sent" : "failed",
+            escPhone,
+            r.sid ?? null,
+            r.error ?? null,
+          );
+        }
       }
     }
     dispatched++;

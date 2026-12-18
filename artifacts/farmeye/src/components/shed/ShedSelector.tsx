@@ -15,9 +15,9 @@ export function ShedSelector() {
   const { data: sheds, isLoading } = useSheds();
   const { selectedShedId, setSelectedShedId } = useSelectedShed();
 
-  // Auto-select first shed if none selected
+  // Auto-select first shed when none selected or previous shed belongs to another farm
   useEffect(() => {
-    if (sheds && sheds.length > 0 && !selectedShedId) {
+    if (sheds && sheds.length > 0 && (!selectedShedId || !sheds.some((s) => s.id === selectedShedId))) {
       setSelectedShedId(sheds[0].id);
     }
   }, [sheds, selectedShedId, setSelectedShedId]);

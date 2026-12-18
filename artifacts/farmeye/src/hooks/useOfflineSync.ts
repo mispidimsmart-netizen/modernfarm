@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { resolveQueueAttribution } from '@/lib/offlineAttribution';
@@ -23,6 +24,7 @@ const SYNC_QUEUE_KEY = 'smart_farm_offline_queue';
 const DEFAULT_MAX_AGE_MIN = 24 * 60; // 24h TTL — Phase 3
 const MAX_RETRY_COUNT = 5;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let _syncInFlight: Promise<void> | null = null;
 
 function legacyClientRequestId(value: unknown): string {
   const text = String(value ?? '');
@@ -54,6 +56,7 @@ function pruneExpired(queue: SyncQueueItem[]): { kept: SyncQueueItem[]; dropped:
 
 export function useOfflineSync() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
@@ -99,122 +102,142 @@ export function useOfflineSync() {
     }
   }, [getLocalQueue, saveLocalQueue, user?.id]);
 
-  // Sync queue with server (Phase 3: TTL prune + retry counter)
+  // Sync queue with server (Phase 3: TTL prune + retry counter + module mutex)
   const syncQueue = useCallback(async () => {
-    if (!user || isSyncing) return;
+    if (!user) return;
+    if (_syncInFlight) return _syncInFlight;
 
-    const rawQueue = getLocalQueue();
-    if (rawQueue.length === 0) return;
+    const run = async () => {
+      const rawQueue = getLocalQueue();
+      if (rawQueue.length === 0) return;
 
-    const { kept: queue, dropped } = pruneExpired(rawQueue);
-    if (dropped > 0) {
-      console.warn(`[offline-sync] dropped ${dropped} expired/exhausted mutations`);
-    }
-    if (queue.length === 0) {
-      saveLocalQueue([]);
-      return;
-    }
-
-    setIsSyncing(true);
-    const successfulIds: string[] = [];
-    const failed: SyncQueueItem[] = [];
-
-    for (const item of queue) {
-      // Attribute the row to whoever actually authored it offline, for the
-      // farm that was selected at enqueue time.
-      const attribution = resolveQueueAttribution(item, user.id);
-      if (attribution.action === 'defer') {
-        console.warn(
-          `[offline-sync] deferring ${item.table_name} mutation (${attribution.reason})`,
-        );
-        failed.push(item); // keep queued, do NOT bump retry_count
-        continue;
+      const { kept: queue, dropped } = pruneExpired(rawQueue);
+      if (dropped > 0) {
+        console.warn(`[offline-sync] dropped ${dropped} expired/exhausted mutations`);
       }
-      const authorId = attribution.authorId;
-      const rawClientRequestId = item.record_data.client_request_id;
-      const clientRequestId = UUID_RE.test(String(rawClientRequestId ?? ''))
-        ? String(rawClientRequestId)
-        : legacyClientRequestId(item.id);
-      // Only re-stamp farm_id when the payload already carried one — some
-      // tables have no farm_id column.
-      const payload = {
-        ...item.record_data,
-        user_id: authorId,
-        ...(item.table_name === 'device_commands'
-          ? { client_request_id: clientRequestId }
-          : {}),
-        ...(item.record_data.farm_id && attribution.farmId
-          ? { farm_id: attribution.farmId }
-          : {}),
-      };
+      if (queue.length === 0) {
+        saveLocalQueue([]);
+        return;
+      }
 
-
+      setIsSyncing(true);
+      const successfulIds: string[] = [];
+      const failed: SyncQueueItem[] = [];
       try {
-        let ok = false;
-        // Actuator commands must replay through the idempotent server boundary.
-        // Never replay a localStorage-supplied device_name or desired-state
-        // mutation directly; localStorage is not an authorization boundary.
-        if (item.table_name === 'device_commands') {
-          const commandPayload = payload as Record<string, unknown>;
-          const { error } = await (supabase as any).rpc('queue_v8_actuator_command', {
-            p_farm_id: commandPayload.farm_id,
-            p_shed_id: commandPayload.shed_id ?? null,
-            p_device_token_id: commandPayload.device_token_id ?? null,
-            p_command_type: commandPayload.command_type,
-            p_command_value: commandPayload.command_value,
-            p_client_request_id: commandPayload.client_request_id,
-          });
-          ok = !error;
-        } else switch (item.operation) {
-          case 'INSERT': {
-            const { error } = await supabase
-              .from(item.table_name as 'egg_production')
-              .insert(payload as any);
-            ok = !error;
-            break;
+        for (const item of queue) {
+          // Attribute the row to whoever actually authored it offline, for the
+          // farm that was selected at enqueue time.
+          const attribution = resolveQueueAttribution(item, user.id);
+          if (attribution.action === 'defer') {
+            console.warn(
+              `[offline-sync] deferring ${item.table_name} mutation (${attribution.reason})`,
+            );
+            failed.push(item); // keep queued, do NOT bump retry_count
+            continue;
           }
-          case 'UPSERT': {
-            const { error } = await supabase
-              .from(item.table_name as 'egg_production')
-              .upsert(
-                payload as any,
-                item.on_conflict ? { onConflict: item.on_conflict } : undefined,
-              );
-            ok = !error;
-            break;
-          }
+          const authorId = attribution.authorId;
+          const rawClientRequestId = item.record_data.client_request_id;
+          const clientRequestId = UUID_RE.test(String(rawClientRequestId ?? ''))
+            ? String(rawClientRequestId)
+            : legacyClientRequestId(item.id);
+          // Only re-stamp farm_id when the payload already carried one — some
+          // tables have no farm_id column.
+          const payload = {
+            ...item.record_data,
+            user_id: authorId,
+            ...(item.table_name === 'device_commands'
+              ? { client_request_id: clientRequestId }
+              : {}),
+            ...(item.record_data.farm_id && attribution.farmId
+              ? { farm_id: attribution.farmId }
+              : {}),
+          };
 
-
-          case 'UPDATE': {
-            const { id: recordId, ...updateData } = item.record_data;
-            const { error } = await supabase
-              .from(item.table_name as 'egg_production')
-              .update(updateData as never)
-              .eq('id', recordId as string);
-            ok = !error;
-            break;
-          }
-          case 'DELETE': {
-            const { error } = await supabase
-              .from(item.table_name as 'egg_production')
-              .delete()
-              .eq('id', item.record_data.id as string);
-            ok = !error;
-            break;
+          try {
+            let ok = false;
+            // Actuator commands must replay through the idempotent server boundary.
+            // Never replay a localStorage-supplied device_name or desired-state
+            // mutation directly; localStorage is not an authorization boundary.
+            if (item.table_name === 'device_commands') {
+              const commandPayload = payload as Record<string, unknown>;
+              const { error } = await (supabase as any).rpc('queue_v8_actuator_command', {
+                p_farm_id: commandPayload.farm_id,
+                p_shed_id: commandPayload.shed_id ?? null,
+                p_device_token_id: commandPayload.device_token_id ?? null,
+                p_command_type: commandPayload.command_type,
+                p_command_value: commandPayload.command_value,
+                p_client_request_id: commandPayload.client_request_id,
+              });
+              ok = !error;
+            } else switch (item.operation) {
+              case 'INSERT': {
+                const { error } = await supabase
+                  .from(item.table_name as 'egg_production')
+                  .insert(payload as any);
+                ok = !error;
+                break;
+              }
+              case 'UPSERT': {
+                const { error } = await supabase
+                  .from(item.table_name as 'egg_production')
+                  .upsert(
+                    payload as any,
+                    item.on_conflict ? { onConflict: item.on_conflict } : undefined,
+                  );
+                ok = !error;
+                break;
+              }
+              case 'UPDATE': {
+                const { id: recordId, ...updateData } = item.record_data;
+                const { error } = await supabase
+                  .from(item.table_name as 'egg_production')
+                  .update(updateData as never)
+                  .eq('id', recordId as string);
+                ok = !error;
+                break;
+              }
+              case 'DELETE': {
+                const { error } = await supabase
+                  .from(item.table_name as 'egg_production')
+                  .delete()
+                  .eq('id', item.record_data.id as string);
+                ok = !error;
+                break;
+              }
+            }
+            if (ok) successfulIds.push(item.id);
+            else failed.push({ ...item, retry_count: (item.retry_count ?? 0) + 1 });
+          } catch (error) {
+            console.error('Sync error for item:', item.id, error);
+            failed.push({ ...item, retry_count: (item.retry_count ?? 0) + 1 });
           }
         }
-        if (ok) successfulIds.push(item.id);
-        else failed.push({ ...item, retry_count: (item.retry_count ?? 0) + 1 });
-      } catch (error) {
-        console.error('Sync error for item:', item.id, error);
-        failed.push({ ...item, retry_count: (item.retry_count ?? 0) + 1 });
-      }
-    }
 
-    // Keep failed items (with bumped retry_count) for the next attempt
-    saveLocalQueue(failed);
-    setIsSyncing(false);
-  }, [user, isSyncing, getLocalQueue, saveLocalQueue]);
+        // Atomic merge: preserve any items enqueued while this sync pass ran.
+        const latestQueue = getLocalQueue();
+        const attemptedIds = new Set(queue.map((q) => q.id));
+        const newlyAdded = latestQueue.filter((q) => !attemptedIds.has(q.id));
+        saveLocalQueue([...failed, ...newlyAdded]);
+
+        if (successfulIds.length > 0) {
+          queryClient.invalidateQueries({ queryKey: ['device_status'] });
+          queryClient.invalidateQueries({ queryKey: ['device_commands'] });
+          queryClient.invalidateQueries({ queryKey: ['device-command-log'] });
+          queryClient.invalidateQueries({ queryKey: ['daily_logs'] });
+          queryClient.invalidateQueries({ queryKey: ['egg_production'] });
+          queryClient.invalidateQueries({ queryKey: ['feed_consumption'] });
+          queryClient.invalidateQueries({ queryKey: ['mortality_records'] });
+        }
+      } finally {
+        setIsSyncing(false);
+      }
+    };
+
+    _syncInFlight = run().finally(() => {
+      _syncInFlight = null;
+    });
+    return _syncInFlight;
+  }, [user, getLocalQueue, saveLocalQueue, queryClient]);
 
   // Monitor online status
   useEffect(() => {

@@ -233,14 +233,17 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
     }
 
     // ───── Phase 1: HMAC signature verification (only if secret_version >= 1) ─────
-    if (req.method === 'POST') {
-      const sigCheck = await verifyDeviceSignature(supabase, device, rawBody, req.headers);
-      if (!sigCheck.ok) {
-        return new Response(
-          JSON.stringify({ error: sigCheck.error, code: sigCheck.code }),
-          { status: sigCheck.status || 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
+    const sigCheck = await verifyDeviceSignature(
+      supabase,
+      device,
+      req.method === 'POST' ? rawBody : '',
+      req.headers,
+    );
+    if (!sigCheck.ok) {
+      return new Response(
+        JSON.stringify({ error: sigCheck.error, code: sigCheck.code }),
+        { status: sigCheck.status || 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
     }
 
     const userId = device.user_id;
@@ -265,25 +268,13 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
         { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       );
     } else {
-      // Verify farm membership OR farm ownership
-      // Owner is not always duplicated in farm_members, so both must be accepted
-      const [{ data: farmMember, error: farmError }, { data: farmOwner }] = await Promise.all([
-        supabase
-          .from('farm_members')
-          .select('id')
-          .eq('farm_id', deviceFarmId)
-          .eq('user_id', userId)
-          .maybeSingle(),
-        supabase
-          .from('farms')
-          .select('id')
-          .eq('id', deviceFarmId)
-          .eq('owner_id', userId)
-          .maybeSingle(),
-      ]);
+      const { data: canAccess, error: farmError } = await supabase.rpc('user_can_access_farm', {
+        _user_id: userId,
+        _farm_id: deviceFarmId,
+      });
 
-      if (farmError || (!farmMember && !farmOwner)) {
-        console.error(`🚫 Cross-farm access blocked: user ${userId} not member or owner of farm ${deviceFarmId}`);
+      if (farmError || canAccess !== true) {
+        console.error(`🚫 Cross-farm access blocked: user ${userId} not authorized for farm ${deviceFarmId}`);
         return new Response(
           JSON.stringify({ error: 'Access denied: not authorized for this farm', code: 'FARM_ACCESS_DENIED' }),
           { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -485,7 +476,10 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
     // GET /ota-check - Check for available firmware updates
     if (req.method === 'GET' && path === 'ota-check') {
       const currentVersion = url.searchParams.get('version') || '5.0.0';
-      const farmType = url.searchParams.get('farm_type') || 'all';
+      const rawFarmType = url.searchParams.get('farm_type') || 'all';
+      const farmType = (rawFarmType === 'layer' || rawFarmType === 'broiler' || rawFarmType === 'all')
+        ? rawFarmType
+        : 'all';
       return await checkOTAUpdate(supabase, userId, currentVersion, farmType);
     }
 
@@ -851,7 +845,6 @@ async function handleUpdateAge(
     const { data: currentBatch } = await supabase
       .from('broiler_batches')
       .select('start_date, updated_at')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .eq('shed_id', shedId)
       .eq('status', 'active')
@@ -904,7 +897,6 @@ async function handleUpdateAge(
     const { data: activeBatchCheck } = await supabase
       .from('broiler_batches')
       .select('shed_id')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .eq('shed_id', shedId)
       .eq('status', 'active')
@@ -919,7 +911,8 @@ async function handleUpdateAge(
         .select('farm_type')
         .eq('id', shedId)
         .eq('farm_id', farmId)
-        .single();
+        .limit(1)
+        .maybeSingle();
       isBroilerShed = shed?.farm_type === 'broiler';
     }
     
@@ -954,7 +947,6 @@ async function handleUpdateAge(
         start_date: startDateStr,
         updated_at: new Date().toISOString()
       })
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .eq('shed_id', shedId)
       .eq('status', 'active');
@@ -1301,6 +1293,22 @@ async function handleDeviceState(
       statusUpdate.alarm_on = body.alarm === 'ON';
     }
 
+    if (typeof (body as any).heater_on === 'boolean') {
+      statusUpdate.heater_on = (body as any).heater_on;
+    }
+    if (typeof (body as any).fogger_on === 'boolean') {
+      statusUpdate.fogger_on = (body as any).fogger_on;
+    }
+    if (typeof (body as any).circulation_fan_on === 'boolean') {
+      statusUpdate.circulation_fan_on = (body as any).circulation_fan_on;
+    }
+    if (typeof (body as any).ceiling_fan_on === 'boolean') {
+      statusUpdate.ceiling_fan_on = (body as any).ceiling_fan_on;
+    }
+    if (typeof (body as any).sprinkler_on === 'boolean') {
+      statusUpdate.sprinkler_on = (body as any).sprinkler_on;
+    }
+
     // Hardware-confirmed Auto/Manual mode. The ESP32 owns the actual mode;
     // the cloud only writes `desired_manual_override`. Without mirroring this
     // back the Control page shows "mode not confirmed by hardware" forever.
@@ -1330,20 +1338,25 @@ async function handleDeviceState(
     if (shedId) {
       desiredQuery = desiredQuery.eq('shed_id', shedId);
     }
-    const { data: desiredData } = await desiredQuery.maybeSingle();
+    const { data: desiredData } = await desiredQuery.limit(1).maybeSingle();
 
     if (desiredData) {
-      const actualFan = statusUpdate.fan_on ?? body.fan_on ?? false;
-      const actualLight = statusUpdate.light_on ?? body.light_on ?? false;
-      // `body.alarm === 'ON'` is already a boolean, so no further fallback is needed.
-      const actualAlarm = statusUpdate.alarm_on ?? (body.alarm === 'ON');
-      
-      const hasMismatch = 
-        (desiredData.desired_fan_on !== actualFan) ||
-        (desiredData.desired_light_on !== actualLight) ||
-        (desiredData.desired_alarm_on !== actualAlarm);
-      
-      statusUpdate.state_mismatch = hasMismatch;
+      const checks: Array<[boolean | null | undefined, boolean | undefined]> = [
+        [desiredData.desired_fan_on, statusUpdate.fan_on ?? body.fan_on],
+        [desiredData.desired_light_on, statusUpdate.light_on ?? body.light_on],
+        [desiredData.desired_alarm_on, statusUpdate.alarm_on ?? (body.alarm ? body.alarm === 'ON' : undefined)],
+        [desiredData.desired_heater_on, statusUpdate.heater_on],
+        [desiredData.desired_fogger_on, statusUpdate.fogger_on],
+        [desiredData.desired_circulation_fan_on, statusUpdate.circulation_fan_on],
+      ];
+
+      statusUpdate.state_mismatch = checks.some(
+        ([desired, actual]) =>
+          desired !== null &&
+          desired !== undefined &&
+          actual !== undefined &&
+          desired !== actual,
+      );
     }
 
     // Update device_status (actual state)
@@ -1409,12 +1422,15 @@ async function handleDeviceState(
 async function checkOTAUpdate(supabase: any, userId: string, currentVersion: string, farmType: string) {
   try {
     // Get latest stable firmware for the farm type
+    const safeFarmType = (farmType === 'layer' || farmType === 'broiler' || farmType === 'all')
+      ? farmType
+      : 'all';
     const { data: firmware, error } = await supabase
       .from('ota_firmware')
       .select('*')
       .eq('is_active', true)
       .eq('is_stable', true)
-      .or(`farm_type.eq.all,farm_type.eq.${farmType}`)
+      .in('farm_type', ['all', safeFarmType])
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -1641,19 +1657,20 @@ async function getDeviceState(
       statusQuery = statusQuery.eq('shed_id', shedId);
     }
 
-    const { data: statusData } = await statusQuery.maybeSingle();
+    const { data: statusData } = await statusQuery.limit(1).maybeSingle();
 
     // Get device health (for online status and fail-safe info)
     let healthQuery = supabase
       .from('device_health')
-      .select('is_online, failsafe_mode, power_source, battery_percentage, uptime_seconds, last_seen_at, last_cloud_sync_at');
+      .select('is_online, failsafe_mode, power_source, battery_percentage, uptime_seconds, last_seen_at, last_cloud_sync_at')
+      .order('last_seen_at', { ascending: false });
     healthQuery = scope(healthQuery);
 
     if (shedId) {
       healthQuery = healthQuery.eq('shed_id', shedId);
     }
 
-    const { data: healthData } = await healthQuery.maybeSingle();
+    const { data: healthData } = await healthQuery.limit(1).maybeSingle();
 
     // Calculate HSI if we have sensor data
     let hsi: number | null = null;
@@ -1781,10 +1798,9 @@ async function getDesiredStateFlat(
         'desired_alarm_on', 'desired_sprinkler_on',
         'desired_manual_override',
       ].join(','))
-      .eq('user_id', userId)
       .order('updated_at', { ascending: false })
       .limit(1);
-    if (farmId) statusQ = statusQ.eq('farm_id', farmId);
+    statusQ = farmId ? statusQ.eq('farm_id', farmId) : statusQ.eq('user_id', userId);
     if (shedId) statusQ = statusQ.eq('shed_id', shedId);
     const { data: status } = await statusQ.maybeSingle();
 
@@ -1890,7 +1906,6 @@ async function assertCloudWriteAllowed(
   let settingsQuery = supabase
     .from('farm_settings')
     .select('automation_mode, safety_engine_enabled')
-    .eq('user_id', userId)
     .eq('farm_id', farmId);
   const { data: settings } = await settingsQuery.limit(1).maybeSingle();
 
@@ -1899,7 +1914,7 @@ async function assertCloudWriteAllowed(
     .select(
       'mode, manual_override, desired_manual_override, desired_fan_expires_at, desired_alarm_expires_at, updated_at',
     );
-  statusQuery = statusQuery.eq('user_id', userId).eq('farm_id', farmId);
+  statusQuery = statusQuery.eq('farm_id', farmId);
   if (shedId) statusQuery = statusQuery.eq('shed_id', shedId);
   // Without a shed the row order must be deterministic, otherwise a farm with
   // one shed in MANUAL and another in AUTO gets a random gate decision.
@@ -1911,7 +1926,6 @@ async function assertCloudWriteAllowed(
   let esmQuery = supabase
     .from('safety_status')
     .select('emergency_active, survival_mode')
-    .eq('user_id', userId)
     .eq('farm_id', farmId);
   if (shedId) esmQuery = esmQuery.eq('shed_id', shedId);
   const { data: safety } = await esmQuery.limit(1).maybeSingle();
@@ -1984,7 +1998,6 @@ async function handleControlCommand(
     let modeQuery = supabase
       .from('device_status')
       .update({ desired_manual_override: manualOverride })
-      .eq('user_id', userId)
       .eq('farm_id', boundDevice.farm_id);
     if (boundDevice.shed_id) modeQuery = modeQuery.eq('shed_id', boundDevice.shed_id);
     const { data: modeRows, error: modeError } = await modeQuery.select('id');
@@ -2008,11 +2021,12 @@ async function handleControlCommand(
     let supersedeQuery = supabase
       .from('device_command_log')
       .update({ status: 'superseded', expired_at: new Date().toISOString() })
-      .eq('user_id', userId)
       .eq('device_name', cmd.device_name)
       .eq('command_type', cmd.command_type)
       .in('status', ['pending', 'sent']);
-    if (boundDevice.farm_id) supersedeQuery = supersedeQuery.eq('farm_id', boundDevice.farm_id);
+    supersedeQuery = boundDevice.farm_id
+      ? supersedeQuery.eq('farm_id', boundDevice.farm_id)
+      : supersedeQuery.eq('user_id', userId);
     if (boundDevice.shed_id) supersedeQuery = supersedeQuery.eq('shed_id', boundDevice.shed_id);
     await supersedeQuery;
   }
@@ -2302,7 +2316,6 @@ async function handleManualControl(
   let desiredQuery = supabase
     .from('device_status')
     .update(desiredUpdate)
-    .eq('user_id', userId)
     .eq('farm_id', boundDevice.farm_id);
   if (boundDevice.shed_id) desiredQuery = desiredQuery.eq('shed_id', boundDevice.shed_id);
   const { data: desiredRows, error: updateError } = await desiredQuery.select('id');
@@ -2392,7 +2405,8 @@ async function handleDeviceHealth(
       .from('device_tokens')
       .select('id, shed_id, farm_id, user_id')
       .eq('token', deviceToken)
-      .single();
+      .limit(1)
+      .maybeSingle();
 
     if (!device) {
       return new Response(
@@ -2432,7 +2446,9 @@ async function handleDeviceHealth(
       .from('device_health')
       .select('id')
       .eq('device_token_id', device.id)
-      .single();
+      .order('last_seen_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
     if (existingHealth) {
       // Update existing record

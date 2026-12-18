@@ -132,6 +132,12 @@ export function useControlPageState() {
     await q;
   }, [user, selectedFarmId, selectedShedId]);
 
+  // Clear transient per-shed timers and pending spinners immediately on shed/farm switch
+  useEffect(() => {
+    setActiveTimers({});
+    setPendingCommands({});
+  }, [selectedFarmId, selectedShedId]);
+
   // ===== HYDRATE activeTimers FROM DB =====
   useEffect(() => {
     if (!rawDeviceStatus) return;
@@ -432,13 +438,22 @@ export function useControlPageState() {
     if (!enabled) {
       const currentTemp = sensorData.temperature;
       const isOutOfRange = !boundedOverride.isWithinBioLimits(currentTemp);
-      boundedOverride.startOverride(
-        { reason: reason || 'No reason provided', targetTemp: currentTemp },
-        isOutOfRange,
-      );
+      void (supabase.from('farm_audit_logs') as any).insert({
+        user_id: user?.id,
+        action_type: 'override_requested',
+        action_category: 'safety_override',
+        severity: isOutOfRange ? 'critical' : 'warning',
+        source: 'app',
+        metadata: {
+          override_reason: reason || 'No reason provided',
+          target_temp: currentTemp,
+          is_out_of_range: isOutOfRange,
+          farm_id: selectedFarmId,
+          shed_id: selectedShedId,
+        },
+      });
       setActiveTimers({});
     } else {
-      boundedOverride.endOverride();
       setActiveTimers({});
     }
 

@@ -6,6 +6,7 @@
  */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { verifyDeviceSignature } from "../esp32-api/security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -108,7 +109,30 @@ serve(async (req) => {
       if (!device?.id || !device.user_id || !device.farm_id) {
         return json({ error: "Invalid or unbound device token" }, 401);
       }
-      const body = await req.json();
+      const { data: canAccess } = await supabase.rpc("user_can_access_farm", {
+        _user_id: device.user_id,
+        _farm_id: device.farm_id,
+      });
+      if (canAccess !== true) return json({ error: "Device farm access denied" }, 403);
+      const rawBody = await req.text();
+      let body: any = {};
+      try {
+        body = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        return json({ error: "Invalid JSON body" }, 400);
+      }
+      const sigCheck = await verifyDeviceSignature(supabase, device, rawBody, req.headers);
+      const hasSigHeaders =
+        !!req.headers.get("x-signature") ||
+        !!req.headers.get("x-timestamp") ||
+        !!req.headers.get("x-nonce");
+      const isUnsignedLegacyRollback =
+        !hasSigHeaders &&
+        body?.boot_success === false &&
+        /^(?:v)?8\.(?:[0-8]\.\d+|9\.[0-2])(?:[-+].*)?$/i.test(String(body?.version ?? ""));
+      if (!sigCheck.ok && !isUnsignedLegacyRollback) {
+        return json({ error: sigCheck.error, code: sigCheck.code }, sigCheck.status || 401);
+      }
       const assignmentId = String(body?.assignment_id ?? "");
       const firmwareId = String(body?.firmware_id ?? "");
       if (!/^[0-9a-f-]{36}$/i.test(assignmentId) || !firmwareId) {
@@ -173,7 +197,7 @@ serve(async (req) => {
       }
       const verifiedSuccess = body?.boot_success === true && verificationError === null;
       const finalStatus = verifiedSuccess ? "completed" : "boot_failed";
-      const { error: reportError } = await supabase.from("firmware_install_logs")
+      const { data: updatedLogs, error: reportError } = await supabase.from("firmware_install_logs")
         .update({
           status: finalStatus,
           boot_attempts: Number(assignment.boot_attempts ?? 0) + 1,
@@ -188,8 +212,23 @@ serve(async (req) => {
           auto_rolled_back: !verifiedSuccess,
         })
         .eq("id", assignment.id)
-        .eq("status", "pending");
+        .eq("status", "pending")
+        .select("id");
       if (reportError) return json({ error: "Unable to record boot report" }, 503);
+      if (!updatedLogs || updatedLogs.length === 0) {
+        return json({ error: "OTA assignment is already terminal" }, 409);
+      }
+      const healthPatch: Record<string, unknown> = {
+        ota_status: verifiedSuccess ? "idle" : "rollback",
+      };
+      if (verifiedSuccess && typeof body?.version === "string" && body.version.trim()) {
+        healthPatch.firmware_version = body.version.trim();
+        healthPatch.ota_version_available = null;
+      }
+      await supabase
+        .from("device_health")
+        .update(healthPatch)
+        .eq("device_token_id", device.id);
       return json({
         success: true,
         should_rollback: !verifiedSuccess,
@@ -205,6 +244,15 @@ serve(async (req) => {
       if (!device) return json({ error: "Invalid device token" }, 401);
       if (!device.user_id || !device.farm_id) {
         return json({ error: "Device is not tenant-bound" }, 403);
+      }
+      const { data: canAccess } = await supabase.rpc("user_can_access_farm", {
+        _user_id: device.user_id,
+        _farm_id: device.farm_id,
+      });
+      if (canAccess !== true) return json({ error: "Device farm access denied" }, 403);
+      const sigCheck = await verifyDeviceSignature(supabase, device, "", req.headers);
+      if (!sigCheck.ok) {
+        return json({ error: sigCheck.error, code: sigCheck.code }, sigCheck.status || 401);
       }
       const current = url.searchParams.get("current_version") ?? url.searchParams.get("version") ?? "";
       if (!parseVersion(current)) return json({ error: "Valid current_version is required" }, 400);

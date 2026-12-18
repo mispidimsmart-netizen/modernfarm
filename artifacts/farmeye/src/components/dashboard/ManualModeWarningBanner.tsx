@@ -31,7 +31,7 @@ export function ManualModeWarningBanner() {
 
   return (
     <Link
-      to="/settings"
+      to="/settings?tab=operation"
       className={`flex w-full items-center gap-2 rounded-full border pl-1 pr-3 py-1 transition-colors ${
         isCritical
           ? 'bg-destructive/10 border-destructive/40 hover:bg-destructive/15'

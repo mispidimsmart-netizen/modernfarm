@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useState, useContext } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Zap, Fan, Flame, Lightbulb, X, Loader2, Droplets, ArrowUpFromDot, Bot, Hand } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { ShedContext } from '@/hooks/useSheds';
 import { useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
 import { useSendDeviceCommand } from '@/hooks/useDeviceCommands';
 import { useAutomationMode } from '@/hooks/useAutomationMode';
@@ -57,6 +58,7 @@ const actions: QuickAction[] = [
 
 export function QuickControlFAB() {
   const { language } = useAuth();
+  const selectedShedId = useContext(ShedContext)?.selectedShedId ?? undefined;
   const { status: deviceStatus } = useRealtimeDeviceStatus();
   const { mutateAsync: sendCommand, isPending } = useSendDeviceCommand();
   const { data: automationMode } = useAutomationMode();
@@ -74,6 +76,7 @@ export function QuickControlFAB() {
       await sendCommand({
         commandType: key,
         commandValue: newState,
+        shedId: selectedShedId,
         deviceName: 'Shed A',
       });
     } catch (error) {

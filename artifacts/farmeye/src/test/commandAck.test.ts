@@ -97,4 +97,30 @@ describe('command rejection + backend multi-shed/farm contracts', () => {
     expect(src).not.toContain('humidity) * 0.1');
     expect(src).not.toContain("// Could check manual_override");
   });
+
+  it('enforces HMAC on GET routes and restores hardened send-push-notification + alert escalation', () => {
+    const apiIdx = readFileSync(resolve(repoRoot, 'supabase/functions/esp32-api/index.ts'), 'utf8');
+    expect(apiIdx).not.toContain("if (req.method === 'POST') {\n      const sigCheck = await verifyDeviceSignature");
+    expect(apiIdx).toContain("user_can_access_farm");
+
+    const dispatcher = readFileSync(resolve(repoRoot, 'supabase/functions/alert-dispatcher/index.ts'), 'utf8');
+    expect(dispatcher).toContain('claim_v8_alert_delivery');
+    expect(dispatcher).toContain('p_is_escalation: true');
+    expect(dispatcher).toContain('notification_preferences');
+
+    const pushFn = readFileSync(resolve(repoRoot, 'supabase/functions/send-push-notification/index.ts'), 'utf8');
+    expect(pushFn).toContain('Authorization required');
+    expect(pushFn).toContain('buildCorsHeaders');
+  });
+
+  it('uses fresh client_request_id on explicit retry and resolves group_ alerts via child UUIDs', () => {
+    const cmdHook = readFileSync(resolve(root, 'src/hooks/useDeviceCommands.ts'), 'utf8');
+    expect(cmdHook).toContain('clientRequestId: createClientRequestId()');
+
+    const banner = readFileSync(resolve(root, 'src/components/control/FailedCommandsBanner.tsx'), 'utf8');
+    expect(banner).not.toContain('clientRequestId: latest.client_request_id');
+
+    const alertsPage = readFileSync(resolve(root, 'src/pages/AlertsPage.tsx'), 'utf8');
+    expect(alertsPage).toContain('grouped?.childAlerts');
+  });
 });

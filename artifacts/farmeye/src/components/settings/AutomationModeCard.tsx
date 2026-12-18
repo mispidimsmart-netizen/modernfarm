@@ -77,8 +77,8 @@ export function AutomationModeCard() {
         toast({
           title: language === 'bn' ? '✋ ম্যানুয়াল মোড সক্রিয়' : '✋ Manual Mode Active',
           description: language === 'bn'
-            ? 'সেফটি ইনভ্যারিয়েন্ট সক্রিয় থাকবে'
-            : 'Safety invariants remain active',
+            ? 'অটোমেশন ও রিলে স্বয়ংক্রিয় নিয়ন্ত্রণ বন্ধ — শুধু বিপদ সাইরেন চালু থাকবে'
+            : 'Automation & relay takeover paused — danger alarm siren only',
         });
       }
     } catch {
@@ -228,8 +228,8 @@ export function AutomationModeCard() {
                         <AlertTriangle className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
                         <p className="text-xs text-amber-700 dark:text-amber-400">
                           {language === 'bn'
-                            ? 'ম্যানুয়াল মোডে অটোমেশন ইঞ্জিন বন্ধ। আপনি নিজে ফ্যান, লাইট, ফগার ইত্যাদি চালু/বন্ধ করবেন।'
-                            : 'Automation engine is off. You manually control fans, lights, foggers, etc.'}
+                            ? 'ম্যানুয়াল মোডে অটোমেশন ও স্বয়ংক্রিয় রিলে নিয়ন্ত্রণ বন্ধ। বিপদ হলে শুধু সতর্কতা সাইরেন বাজবে — ফ্যান, হিটার, ফগার ও লাইট আপনাকে নিজেই চালাতে হবে।'
+                            : 'Manual mode pauses automation and relay takeover. Only danger alarm sirens trigger automatically — you control fans, heaters, foggers & lights yourself.'}
                         </p>
                       </div>
                     </div>
@@ -271,10 +271,10 @@ export function AutomationModeCard() {
                       ? '⚠️ ম্যানুয়াল মোডে অটোমেশন ইঞ্জিন বন্ধ হয়ে যাবে। আপনাকে নিজে ডিভাইসগুলো নিয়ন্ত্রণ করতে হবে।'
                       : '⚠️ Automation engine will be disabled. You will need to control devices manually.'}
                   </p>
-                  <p className="text-green-600 dark:text-green-400 font-medium">
+                  <p className="text-amber-600 dark:text-amber-400 font-medium">
                     {language === 'bn'
-                      ? '🛡️ সেফটি সিস্টেম সক্রিয় থাকবে — জরুরি অবস্থায় সিস্টেম স্বয়ংক্রিয়ভাবে হস্তক্ষেপ করবে।'
-                      : '🛡️ Safety system stays active — system will intervene in emergencies.'}
+                      ? '🔔 জরুরি তাপমাত্রা/গ্যাস বা সেন্সর ত্রুটিতে শুধু সতর্কতা সাইরেন বাজবে — সিস্টেম কোনো রিলে নিজে চালু বা বন্ধ করবে না।'
+                      : '🔔 Danger monitoring & alarm siren stay active, but the system will NEVER automatically switch fans, heaters, or other relays.'}
                   </p>
                 </>
               ) : (

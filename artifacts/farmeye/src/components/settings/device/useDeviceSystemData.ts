@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useContext } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
+import { ShedContext } from '@/hooks/useSheds';
 import { useToast } from '@/hooks/use-toast';
 
 /**
@@ -13,16 +14,17 @@ import { useToast } from '@/hooks/use-toast';
 export function useDeviceSystemData() {
   const { language, user } = useAuth();
   const { selectedFarmId } = useFarmContext();
+  const selectedShedId = useContext(ShedContext)?.selectedShedId ?? null;
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
   const [showEventLogs, setShowEventLogs] = useState(false);
   const [showErrorLogs, setShowErrorLogs] = useState(false);
 
-  // ---- Calibration -------------------------------------------------------
-  const [tempOffset, setTempOffset] = useState(() => Number(localStorage.getItem('cal_temp_offset') || 0));
-  const [humidityOffset, setHumidityOffset] = useState(() => Number(localStorage.getItem('cal_humidity_offset') || 0));
-  const [ammoniaOffset, setAmmoniaOffset] = useState(() => Number(localStorage.getItem('cal_ammonia_offset') || 0));
+  // ---- Calibration (farm-scoped) -----------------------------------------
+  const [tempOffset, setTempOffset] = useState(0);
+  const [humidityOffset, setHumidityOffset] = useState(0);
+  const [ammoniaOffset, setAmmoniaOffset] = useState(0);
 
   const { data: calibration } = useQuery({
     queryKey: ['device_calibration', selectedFarmId],
@@ -42,18 +44,29 @@ export function useDeviceSystemData() {
   });
 
   useEffect(() => {
-    if (!calibration) return;
+    if (!calibration) {
+      setTempOffset(0);
+      setHumidityOffset(0);
+      setAmmoniaOffset(0);
+      return;
+    }
     const c: any = calibration;
-    if (c.temperature_offset_celsius !== undefined && c.temperature_offset_celsius !== null) {
-      setTempOffset(Number(c.temperature_offset_celsius));
-    }
-    if (c.humidity_offset_percent !== undefined && c.humidity_offset_percent !== null) {
-      setHumidityOffset(Number(c.humidity_offset_percent));
-    }
-    if (c.ammonia_offset_ppm !== undefined && c.ammonia_offset_ppm !== null) {
-      setAmmoniaOffset(Number(c.ammonia_offset_ppm));
-    }
-  }, [calibration]);
+    setTempOffset(
+      c.temperature_offset_celsius !== undefined && c.temperature_offset_celsius !== null
+        ? Number(c.temperature_offset_celsius)
+        : 0
+    );
+    setHumidityOffset(
+      c.humidity_offset_percent !== undefined && c.humidity_offset_percent !== null
+        ? Number(c.humidity_offset_percent)
+        : 0
+    );
+    setAmmoniaOffset(
+      c.ammonia_offset_ppm !== undefined && c.ammonia_offset_ppm !== null
+        ? Number(c.ammonia_offset_ppm)
+        : 0
+    );
+  }, [calibration, selectedFarmId]);
 
   const saveCalibration = useMutation({
     mutationFn: async () => {
@@ -96,9 +109,6 @@ export function useDeviceSystemData() {
   });
 
   const persistCalibration = () => {
-    localStorage.setItem('cal_temp_offset', String(tempOffset));
-    localStorage.setItem('cal_humidity_offset', String(humidityOffset));
-    localStorage.setItem('cal_ammonia_offset', String(ammoniaOffset));
     saveCalibration.mutate();
   };
 
@@ -194,10 +204,14 @@ export function useDeviceSystemData() {
       });
       return false;
     }
+    const targetToken =
+      (deviceTokens ?? []).find((t) => t.is_active && (!selectedShedId || t.shed_id === selectedShedId)) ??
+      (deviceTokens ?? []).find((t) => t.is_active);
     const { error } = await supabase.from('device_commands').insert({
       user_id: user.id,
       farm_id: selectedFarmId,
-      device_name: 'ESP32',
+      shed_id: targetToken?.shed_id ?? selectedShedId ?? null,
+      device_name: targetToken?.device_name || 'ESP32',
       command_type: commandType,
       command_value: true,
       executed: false,

@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useContext } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Fan, Lightbulb, Bell, Flame, Droplets,
@@ -6,6 +6,7 @@ import {
   Thermometer, Wind, ShieldCheck, ShieldAlert, Activity
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { ShedContext } from '@/hooks/useSheds';
 import { useSendDeviceCommand } from '@/hooks/useDeviceCommands';
 import { useRealtimeSensorData } from '@/hooks/useRealtimeSensorData';
 import { Button } from '@/components/ui/button';
@@ -44,8 +45,11 @@ interface HardwareValidationProps {
 
 export function HardwareValidation({ onComplete, onSkip }: HardwareValidationProps) {
   const { language } = useAuth();
+  const selectedShedId = useContext(ShedContext)?.selectedShedId ?? undefined;
   const sendCommand = useSendDeviceCommand();
   const { sensorData, isConnected } = useRealtimeSensorData();
+  const sensorDataRef = useRef(sensorData);
+  sensorDataRef.current = sensorData;
 
   const [phase, setPhase] = useState<'intro' | 'relays' | 'sensors' | 'results'>('intro');
   const [overallProgress, setOverallProgress] = useState(0);
@@ -84,11 +88,11 @@ export function HardwareValidation({ onComplete, onSkip }: HardwareValidationPro
 
     try {
       // Turn ON
-      await sendCommand.mutateAsync({ commandType: relayKey as any, commandValue: true });
+      await sendCommand.mutateAsync({ commandType: relayKey as any, commandValue: true, shedId: selectedShedId });
       await wait(3000); // 3s ON — enough to hear click and see response
 
       // Turn OFF
-      await sendCommand.mutateAsync({ commandType: relayKey as any, commandValue: false });
+      await sendCommand.mutateAsync({ commandType: relayKey as any, commandValue: false, shedId: selectedShedId });
       await wait(1000); // Wait for relay to settle
 
       // Mark passed (user confirmed by not aborting)
@@ -106,7 +110,7 @@ export function HardwareValidation({ onComplete, onSkip }: HardwareValidationPro
       addLog(language === 'bn' ? `❌ রিলে ${index + 1} ব্যর্থ` : `❌ Relay ${index + 1} failed`);
       return false;
     }
-  }, [sendCommand, language]);
+  }, [sendCommand, selectedShedId, language]);
 
   // ===== SENSOR VALIDATION =====
   const validateSensors = useCallback(async () => {
@@ -163,15 +167,15 @@ export function HardwareValidation({ onComplete, onSkip }: HardwareValidationPro
   const verifyTempChange = useCallback(async () => {
     addLog(language === 'bn' ? '🌀 ফ্যান চালিয়ে তাপমাত্রা পরিবর্তন যাচাই...' : '🌀 Running fan to verify temp change...');
     
-    tempBeforeRef.current = sensorData.temperature;
+    tempBeforeRef.current = sensorDataRef.current.temperature;
     
     // Turn on fan for 15 seconds
-    await sendCommand.mutateAsync({ commandType: 'fan', commandValue: true });
+    await sendCommand.mutateAsync({ commandType: 'fan', commandValue: true, shedId: selectedShedId });
     await wait(15000);
-    await sendCommand.mutateAsync({ commandType: 'fan', commandValue: false });
+    await sendCommand.mutateAsync({ commandType: 'fan', commandValue: false, shedId: selectedShedId });
 
-    // Check if temperature changed at all (any movement indicates responsive sensor)
-    const tempAfter = sensorData.temperature;
+    // Read latest sensor temperature after wait via ref (avoids stale closure)
+    const tempAfter = sensorDataRef.current.temperature;
     const tempDiff = Math.abs(tempAfter - (tempBeforeRef.current ?? 0));
     const passed = tempDiff >= 0.1; // Even 0.1°C change is valid
 
@@ -181,7 +185,7 @@ export function HardwareValidation({ onComplete, onSkip }: HardwareValidationPro
       : (language === 'bn' ? `⚠️ তাপমাত্রা পরিবর্তন হয়নি — সেন্সর অবস্থান যাচাই করুন` : `⚠️ No temp change — check sensor placement`)
     );
     return passed;
-  }, [sensorData, sendCommand, language]);
+  }, [sendCommand, selectedShedId, language]);
 
   // ===== FULL VALIDATION SEQUENCE =====
   const runFullValidation = useCallback(async () => {
@@ -194,10 +198,18 @@ export function HardwareValidation({ onComplete, onSkip }: HardwareValidationPro
 
     // Phase 1: Test relays sequentially (0-50%)
     let relaysPassed = 0;
+    const relayOutcomeMap: Record<string, { passed: boolean; detail: string }> = {};
     const relayCount = relayTests.length; // 8 relays
     for (let i = 0; i < relayCount; i++) {
-      const passed = await testSingleRelay(relayTests[i].key, i);
+      const key = relayTests[i].key;
+      const passed = await testSingleRelay(key, i);
       if (passed) relaysPassed++;
+      relayOutcomeMap[key] = {
+        passed,
+        detail: passed
+          ? (language === 'bn' ? 'ক্লিক শব্দ শোনা গেছে' : 'Click heard, relay toggled')
+          : (language === 'bn' ? 'কমান্ড পাঠাতে ব্যর্থ' : 'Failed to send command'),
+      };
       setOverallProgress(((i + 1) / relayCount) * 50);
     }
 
@@ -218,17 +230,15 @@ export function HardwareValidation({ onComplete, onSkip }: HardwareValidationPro
 
     const sensorsPassed = [sensorResults.tempValid, sensorResults.humValid, sensorResults.nh3Valid].filter(Boolean).length;
     const overallPassed = relaysPassed >= 6 && sensorsPassed >= 2; // At least 6/8 relays and 2/3 core sensors
+    const latestSensor = sensorDataRef.current;
 
     const results: ValidationResults = {
-      relays: relayTests.reduce((acc, r) => ({
-        ...acc,
-        [r.key]: { passed: r.status === 'passed', detail: r.detail || '' },
-      }), {} as Record<string, { passed: boolean; detail: string }>),
+      relays: relayOutcomeMap,
       sensors: {
-        temperature: { passed: sensorResults.tempValid, detail: `${sensorData.temperature.toFixed(1)}°C` },
-        humidity: { passed: sensorResults.humValid, detail: `${sensorData.humidity.toFixed(0)}%` },
-        ammonia: { passed: sensorResults.nh3Valid, detail: `${sensorData.ammonia.toFixed(1)} ppm` },
-        water: { passed: sensorResults.waterValid, detail: `${sensorData.waterUsage.toFixed(1)} L/h` },
+        temperature: { passed: sensorResults.tempValid, detail: `${latestSensor.temperature.toFixed(1)}°C` },
+        humidity: { passed: sensorResults.humValid, detail: `${latestSensor.humidity.toFixed(0)}%` },
+        ammonia: { passed: sensorResults.nh3Valid, detail: `${latestSensor.ammonia.toFixed(1)} ppm` },
+        water: { passed: sensorResults.waterValid, detail: `${latestSensor.waterUsage.toFixed(1)} L/h` },
       },
       tempChange: tempChangeOk,
       overallPassed,

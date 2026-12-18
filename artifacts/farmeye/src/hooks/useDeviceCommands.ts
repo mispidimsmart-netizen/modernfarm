@@ -255,11 +255,11 @@ export function useSendDeviceCommand() {
 
       const retryAction = {
         label: isBn ? 'আবার চেষ্টা' : 'Retry',
-        // Reuse the same idempotency key: retrying delivery must not
-        // enqueue a second actuator command.
+        // Explicit user retry must get a fresh client_request_id so it is not
+        // deduplicated onto the already failed/expired command row.
         onClick: () => retryLastCommand({
           ...variables,
-          clientRequestId: result?.clientRequestId,
+          clientRequestId: createClientRequestId(),
         }),
       };
 

@@ -47,7 +47,13 @@ export function useDeviceCommandLog(filters: DeviceCommandLogFilters = {}) {
   const rtId = useRealtimeInstanceId();
   useEffect(() => {
     const farmId = filters.farmId;
-    const channelKey = farmId ?? 'all';
+    const shedId = filters.shedId;
+    const channelKey = shedId ? `shed_${shedId}` : (farmId ?? 'all');
+    const filter = shedId
+      ? `shed_id=eq.${shedId}`
+      : farmId
+        ? `farm_id=eq.${farmId}`
+        : undefined;
     const ch = supabase
       .channel(`device_command_log_${channelKey}_${rtId}`)
       .on(
@@ -56,7 +62,7 @@ export function useDeviceCommandLog(filters: DeviceCommandLogFilters = {}) {
           event: '*',
           schema: 'public',
           table: 'device_command_log',
-          ...(farmId ? { filter: `farm_id=eq.${farmId}` } : {}),
+          ...(filter ? { filter } : {}),
         },
         () => {
           qc.invalidateQueries({ queryKey: ['device-command-log'] });
@@ -66,7 +72,7 @@ export function useDeviceCommandLog(filters: DeviceCommandLogFilters = {}) {
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [filters.farmId, qc]);
+  }, [filters.farmId, filters.shedId, qc, rtId]);
 
   return useQuery({
     queryKey: ['device-command-log', filters],

@@ -3,7 +3,7 @@
  * All data access and validation live in the API module; this file only
  * resolves the active tenant scope and manages cache invalidation.
  */
-import React, { createContext, useContext, useState, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
@@ -27,7 +27,43 @@ interface ShedContextType {
 export const ShedContext = createContext<ShedContextType | undefined>(undefined);
 
 export function ShedProvider({ children }: { children: ReactNode }) {
-  const [selectedShedId, setSelectedShedId] = useState<string | null>(null);
+  const selectedFarmId = useActiveFarmId();
+  const storageKey = selectedFarmId ? `farmeye:selectedShed:${selectedFarmId}` : null;
+
+  const [selectedShedId, setSelectedShedIdState] = useState<string | null>(() => {
+    if (!storageKey) return null;
+    try {
+      return localStorage.getItem(storageKey);
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    if (!storageKey) {
+      setSelectedShedIdState(null);
+      return;
+    }
+    try {
+      setSelectedShedIdState(localStorage.getItem(storageKey));
+    } catch {
+      setSelectedShedIdState(null);
+    }
+  }, [storageKey]);
+
+  const setSelectedShedId = useCallback(
+    (id: string | null) => {
+      setSelectedShedIdState(id);
+      if (!storageKey) return;
+      try {
+        if (id) localStorage.setItem(storageKey, id);
+        else localStorage.removeItem(storageKey);
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [storageKey]
+  );
 
   return React.createElement(
     ShedContext.Provider,

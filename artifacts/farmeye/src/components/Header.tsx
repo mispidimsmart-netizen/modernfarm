@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useContext } from 'react';
 import { Wifi, WifiOff, LogOut, Globe, ArrowLeft, Building2, Crown, Shield, ChevronDown, Check, Search } from 'lucide-react';
 import farmeyeLogo from '@/assets/farmeye-logo-new-gen.png';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -6,6 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useProfile, useDeviceStatus } from '@/hooks/useFarmData';
 import { useAllDeviceHealth } from '@/hooks/useDeviceHealth';
 import { useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
+import { ShedContext } from '@/hooks/useSheds';
 import { isDeviceOnline as isDeviceOnlineFresh } from '@/lib/deviceFreshness';
 import { useUserRole } from '@/hooks/useUserRole';
 import { usePlatformRole } from '@/hooks/usePlatformRole';
@@ -28,7 +29,8 @@ import { AlertBell } from '@/components/AlertBell';
 export function Header() {
   const { language, setLanguage, user, signOut } = useAuth();
   const { data: profile } = useProfile();
-  const { data: deviceStatus } = useDeviceStatus();
+  const selectedShedId = useContext(ShedContext)?.selectedShedId ?? null;
+  const { data: deviceStatus } = useDeviceStatus(selectedShedId);
   const { data: deviceHealth } = useAllDeviceHealth();
   const { isDeviceOnline: realtimeDeviceOnline } = useRealtimeDeviceStatus();
   const { data: userRole } = useUserRole();
@@ -55,6 +57,7 @@ export function Header() {
   // reconnect toast read device_status, so the two could contradict each other.
   const healthOnline = (deviceHealth || [])
     .filter((d: any) => !selectedFarmId || !d.farm_id || d.farm_id === selectedFarmId)
+    .filter((d: any) => !selectedShedId || !d.shed_id || d.shed_id === selectedShedId)
     .some((d: any) => isDeviceOnlineFresh(d));
   const isConnected = healthOnline || realtimeDeviceOnline;
   const isHomePage = location.pathname === '/' || location.pathname === '/dashboard';

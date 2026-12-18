@@ -6,6 +6,8 @@
  * time-dependent only through `new Date()`.
  */
 
+import { farmTimeHHMM } from '../_shared/farm-time.ts';
+
 export type LightingPhase = 'off' | 'on' | 'manual' | 'fade-in' | 'fade-out';
 
 /** Ease-in-out quadratic — smooth ramp with no abrupt steps at the edges. */
@@ -14,6 +16,8 @@ const easeInOutQuad = (t: number): number =>
 
 /**
  * Calculate current brightness (%) and phase from a lighting schedule row.
+ * Evaluates against Bangladesh farm local time (Asia/Dhaka UTC+6) and handles
+ * overnight schedules cleanly.
  * Returns `{ brightness: 0, phase: 'off' }` when no schedule is configured.
  */
 // deno-lint-ignore no-explicit-any
@@ -22,8 +26,8 @@ export function calculateCurrentBrightness(schedule: any): { brightness: number;
     return { brightness: 0, phase: 'off' };
   }
 
-  const now = new Date();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const [nowH, nowM] = farmTimeHHMM(new Date()).split(':').map(Number);
+  const currentMinutes = (nowH || 0) * 60 + (nowM || 0);
 
   // Times are stored as "HH:MM:SS" or "HH:MM".
   const startTime = schedule.start_time?.toString() || '05:00:00';
@@ -35,8 +39,8 @@ export function calculateCurrentBrightness(schedule: any): { brightness: number;
   const startMinutes = startH * 60 + (startM || 0);
   const endMinutes = endH * 60 + (endM || 0);
 
-  const fadeInMinutes = schedule.fade_in_minutes || 30;
-  const fadeOutMinutes = schedule.fade_out_minutes || 30;
+  const fadeInMinutes = Math.max(1, schedule.fade_in_minutes || 30);
+  const fadeOutMinutes = Math.max(1, schedule.fade_out_minutes || 30);
   const minBrightness = schedule.min_brightness || 0;
   const maxBrightness = schedule.max_brightness || 100;
   const gradualEnabled = schedule.gradual_enabled !== false;
@@ -46,42 +50,37 @@ export function calculateCurrentBrightness(schedule: any): { brightness: number;
     return { brightness: maxBrightness, phase: 'manual' };
   }
 
+  // Normalize relative to startMinutes so overnight windows (end < start) work cleanly.
+  const totalWindow = endMinutes >= startMinutes
+    ? endMinutes - startMinutes
+    : (1440 - startMinutes) + endMinutes;
+  const elapsed = (currentMinutes - startMinutes + 1440) % 1440;
+  const isActive = totalWindow > 0 && elapsed < totalWindow;
+
   // Gradual disabled → simple ON/OFF.
   if (!gradualEnabled) {
-    const isActive = currentMinutes >= startMinutes && currentMinutes < endMinutes;
     return {
       brightness: isActive ? maxBrightness : minBrightness,
       phase: isActive ? 'on' : 'off',
     };
   }
 
-  const fadeInEnd = startMinutes + fadeInMinutes;
-  const fadeOutStart = endMinutes - fadeOutMinutes;
-
-  // Before schedule starts (OFF)
-  if (currentMinutes < startMinutes) {
+  if (!isActive) {
     return { brightness: minBrightness, phase: 'off' };
   }
 
-  // Fade-in (morning ramp up)
-  if (currentMinutes >= startMinutes && currentMinutes < fadeInEnd) {
-    const progress = (currentMinutes - startMinutes) / fadeInMinutes;
+  if (elapsed < fadeInMinutes) {
+    const progress = elapsed / fadeInMinutes;
     const brightness = Math.round(minBrightness + (maxBrightness - minBrightness) * easeInOutQuad(progress));
     return { brightness, phase: 'fade-in' };
   }
 
-  // Full ON
-  if (currentMinutes >= fadeInEnd && currentMinutes < fadeOutStart) {
+  const fadeOutStartElapsed = Math.max(fadeInMinutes, totalWindow - fadeOutMinutes);
+  if (elapsed < fadeOutStartElapsed) {
     return { brightness: maxBrightness, phase: 'on' };
   }
 
-  // Fade-out (evening ramp down)
-  if (currentMinutes >= fadeOutStart && currentMinutes < endMinutes) {
-    const progress = (currentMinutes - fadeOutStart) / fadeOutMinutes;
-    const brightness = Math.round(maxBrightness - (maxBrightness - minBrightness) * easeInOutQuad(progress));
-    return { brightness, phase: 'fade-out' };
-  }
-
-  // After schedule ends (OFF)
-  return { brightness: minBrightness, phase: 'off' };
+  const progress = (elapsed - fadeOutStartElapsed) / fadeOutMinutes;
+  const brightness = Math.round(maxBrightness - (maxBrightness - minBrightness) * easeInOutQuad(progress));
+  return { brightness, phase: 'fade-out' };
 }

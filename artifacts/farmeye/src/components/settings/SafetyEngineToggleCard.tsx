@@ -96,8 +96,8 @@ export function SafetyEngineToggleCard() {
                     ? 'ESP32 স্বয়ংক্রিয় সুরক্ষা চালাচ্ছে'
                     : 'ESP32 is running automatic protections')
                 : (language === 'bn'
-                    ? 'শুধু ম্যানুয়াল কন্ট্রোল ও schedule কাজ করছে'
-                    : 'Only manual control and schedule are active')}
+                    ? 'শুধু অপারেটর কন্ট্রোল, লাইট শিডিউল ও ৪২°C+ হার্ড ফ্লোর সক্রিয়'
+                    : 'Only operator controls, light schedule, and 42°C+ hard floor are active')}
             </p>
           </div>
           <Switch checked={enabled} onCheckedChange={handleToggle} disabled={updateSettings.isPending} />

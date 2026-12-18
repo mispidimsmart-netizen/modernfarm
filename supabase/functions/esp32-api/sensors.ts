@@ -95,7 +95,7 @@ export async function handleSensorData(
 
     const { data: shedInfo } = await supabase
       .from('sheds')
-      .select('id, name, name_en')
+      .select('id, name, name_en, farm_type')
       .eq('id', shedId)
       .eq('farm_id', farmId)
       .maybeSingle();
@@ -253,7 +253,8 @@ export async function handleSensorData(
     // P2 fix: bands + comparison semantics come from the shared module
     // (farmer's farm_settings values, strict `>` like the firmware). This path
     // used to hardcode 75/80/85 with a mixed `>`/`>=` comparison.
-    const hsiBands = resolveHSIBands(settings);
+    const flockType = shedInfo.farm_type === 'broiler' ? 'broiler' : 'layer';
+    const hsiBands = resolveHSIBands(settings, flockType);
     const hsiLevel = classifyHSI(hsi, hsiBands);
     const hsiStatus = toAutomationLevel(hsiLevel);
     
@@ -338,13 +339,15 @@ export async function handleSensorData(
         alerts.push(alertData);
       }
 
-      if (waterUsage < 10) {
+      const hasWaterReading = body.water_usage !== undefined || body.water_flow !== undefined;
+      const waterAnomalyThresh = Number(settings.water_anomaly_threshold ?? 10);
+      if (hasWaterReading && waterUsage < waterAnomalyThresh) {
         const alertData: Record<string, any> = {
           user_id: userId,
           farm_id: farmId,
           shed_id: shedId,
           alert_type: 'water',
-          severity: waterUsage < 5 ? 'danger' : 'warning',
+          severity: waterUsage < Math.max(1, waterAnomalyThresh / 2) ? 'danger' : 'warning',
           message: `[${shedLabel}] Low water usage: ${waterUsage.toFixed(1)} L/hr`,
           message_bn: `[${shedLabel}] কম পানি ব্যবহার: ${waterUsage.toFixed(1)} লি/ঘন্টা`,
         };
@@ -352,32 +355,45 @@ export async function handleSensorData(
       }
     }
 
-    // Insert alerts if any and send push notifications for critical ones
+    // Dedupe alerts by alert_type within 15 minutes so high-frequency telemetry never floods alerts/dispatcher.
     if (alerts.length > 0) {
-      await supabase.from('alerts').insert(alerts);
-      
-      // Send push notifications for danger-level alerts
-      const dangerAlerts = alerts.filter(a => a.severity === 'danger');
-      for (const alert of dangerAlerts) {
-        try {
-          const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-          await fetch(`${supabaseUrl}/functions/v1/send-push-notification`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`,
-            },
-            body: JSON.stringify({
-              user_id: userId,
-              title: `⚠️ Critical Alert - ${shedLabel}`,
-              body: alert.message,
-              severity: 'danger',
-              url: '/alerts',
-            }),
-          });
-          console.log(`Push notification sent for alert: ${alert.message}`);
-        } catch (pushError) {
-          console.error('Failed to send push notification:', pushError);
+      const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+      const { data: recentAlerts } = await supabase
+        .from('alerts')
+        .select('alert_type')
+        .eq('farm_id', farmId)
+        .eq('shed_id', shedId)
+        .eq('acknowledged', false)
+        .gte('created_at', fifteenMinAgo);
+      const recentTypes = new Set((recentAlerts || []).map((r: any) => r.alert_type));
+      const freshAlerts = alerts.filter((a) => !recentTypes.has(a.alert_type));
+
+      if (freshAlerts.length > 0) {
+        await supabase.from('alerts').insert(freshAlerts);
+
+        // Send push notifications for danger-level alerts
+        const dangerAlerts = freshAlerts.filter(a => a.severity === 'danger');
+        for (const alert of dangerAlerts) {
+          try {
+            const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+            await fetch(`${supabaseUrl}/functions/v1/send-push-notification`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`,
+              },
+              body: JSON.stringify({
+                user_id: userId,
+                title: `⚠️ Critical Alert - ${shedLabel}`,
+                body: alert.message,
+                severity: 'danger',
+                url: '/alerts',
+              }),
+            });
+            console.log(`Push notification sent for alert: ${alert.message}`);
+          } catch (pushError) {
+            console.error('Failed to send push notification:', pushError);
+          }
         }
       }
     }

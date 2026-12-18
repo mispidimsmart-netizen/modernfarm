@@ -68,14 +68,13 @@ export const EGG_MASS_GRAMS = 60;
 /* ------------------------------------------------------------------ batches */
 
 export async function getActiveLayerBatch(
-  userId: string,
+  _userId: string,
   farmId?: string | null,
 ): Promise<LayerBatch | null> {
   if (!farmId) return null;
   const q = supabase
     .from('layer_batches' as any)
     .select('*')
-    .eq('user_id', userId)
     .eq('status', 'active')
     .eq('farm_id', farmId)
     .order('start_date', { ascending: false })
@@ -93,9 +92,8 @@ export async function listLayerBatches(
   let q = supabase
     .from('layer_batches' as any)
     .select('*')
-    .eq('user_id', userId)
     .order('start_date', { ascending: false });
-  if (farmId) q = q.eq('farm_id', farmId);
+  q = farmId ? q.eq('farm_id', farmId) : q.eq('user_id', userId);
 
   const { data, error } = await q;
   if (error) throw error;
@@ -197,7 +195,7 @@ export interface ComputedBatchSummary {
   duration_days: number;
 }
 
-/** Fetch every raw input a batch summary needs, all scoped to user + farm. */
+/** Fetch every raw input a batch summary needs, farm-scoped when farmId is supplied. */
 export async function fetchBatchInputs(
   userId: string,
   farmId: string | null,
@@ -207,50 +205,44 @@ export async function fetchBatchInputs(
   let eggsQ = supabase
     .from('egg_production')
     .select('production_date,total_eggs')
-    .eq('user_id', userId)
     .gte('production_date', startDate)
     .lte('production_date', endDate);
-  if (farmId) eggsQ = eggsQ.eq('farm_id', farmId);
+  eggsQ = farmId ? eggsQ.eq('farm_id', farmId) : eggsQ.eq('user_id', userId);
 
   let mortalityQ = supabase
     .from('daily_summary')
     .select('summary_date,mortality_count')
-    .eq('user_id', userId)
     .gte('summary_date', startDate)
     .lte('summary_date', endDate);
-  if (farmId) mortalityQ = mortalityQ.eq('farm_id', farmId);
+  mortalityQ = farmId ? mortalityQ.eq('farm_id', farmId) : mortalityQ.eq('user_id', userId);
 
   let feedQ = supabase
     .from('feed_consumption')
     .select('quantity_kg,consumption_date')
-    .eq('user_id', userId)
     .gte('consumption_date', startDate)
     .lte('consumption_date', endDate);
-  if (farmId) feedQ = feedQ.eq('farm_id', farmId);
+  feedQ = farmId ? feedQ.eq('farm_id', farmId) : feedQ.eq('user_id', userId);
 
   let invQ = supabase
     .from('feed_inventory')
-    .select('unit_price,quantity_kg')
-    .eq('user_id', userId);
-  if (farmId) invQ = invQ.eq('farm_id', farmId);
+    .select('unit_price,quantity_kg');
+  invQ = farmId ? invQ.eq('farm_id', farmId) : invQ.eq('user_id', userId);
 
   let expQ = supabase
     .from('expenses')
     .select('amount,expense_date')
-    .eq('user_id', userId)
     .gte('expense_date', startDate)
     .lte('expense_date', endDate);
-  if (farmId) expQ = expQ.eq('farm_id', farmId);
+  expQ = farmId ? expQ.eq('farm_id', farmId) : expQ.eq('user_id', userId);
 
   // Revenue (egg sales, spent hens, …) — without this the close-out report
   // always showed total_revenue = 0 and a loss-only net profit.
   let incQ = supabase
     .from('income')
     .select('amount,income_date')
-    .eq('user_id', userId)
     .gte('income_date', startDate)
     .lte('income_date', endDate);
-  if (farmId) incQ = incQ.eq('farm_id', farmId);
+  incQ = farmId ? incQ.eq('farm_id', farmId) : incQ.eq('user_id', userId);
 
   const [eggsRes, mortRes, feedRes, invRes, expRes, incRes] = await Promise.all([
     eggsQ, mortalityQ, feedQ, invQ, expQ, incQ,
@@ -573,7 +565,7 @@ export async function editCompletedLayerBatch(userId: string, input: BatchEditIn
 
 /** Daily eggs + mortality series for a batch window (mini chart). */
 export async function getBatchTrend(
-  userId: string,
+  _userId: string,
   farmId: string | null,
   startDate: string,
   endDate: string,
@@ -583,7 +575,6 @@ export async function getBatchTrend(
     supabase
       .from('egg_production')
       .select('production_date,total_eggs')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .gte('production_date', startDate)
       .lte('production_date', endDate)
@@ -591,7 +582,6 @@ export async function getBatchTrend(
     supabase
       .from('daily_summary')
       .select('summary_date,mortality_count')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .gte('summary_date', startDate)
       .lte('summary_date', endDate)

@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useRealtimeInstanceId } from '@/lib/realtimeChannel';
 import { useSelectedShed } from './useSheds';
 
@@ -71,12 +72,13 @@ export interface ForensicEntry {
 
 export function useForensicTimeline(filterMismatchOnly = false) {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { selectedShedId } = useSelectedShed();
   const queryClient = useQueryClient();
   const rtId = useRealtimeInstanceId();
 
   const { data: entries, isLoading } = useQuery({
-    queryKey: ['forensic-timeline', user?.id, selectedShedId, filterMismatchOnly],
+    queryKey: ['forensic-timeline', user?.id, selectedFarmId, selectedShedId, filterMismatchOnly],
     queryFn: async () => {
       if (!user) return [];
       
@@ -84,10 +86,10 @@ export function useForensicTimeline(filterMismatchOnly = false) {
       
       let query = (supabase.from('safety_timeline') as any)
         .select('*')
-        .eq('user_id', user.id)
         .gte('recorded_at', since)
         .order('recorded_at', { ascending: false })
         .limit(500);
+      query = selectedFarmId ? query.eq('farm_id', selectedFarmId) : query.eq('user_id', user.id);
 
       if (selectedShedId) {
         query = query.eq('shed_id', selectedShedId);
@@ -110,21 +112,23 @@ export function useForensicTimeline(filterMismatchOnly = false) {
   // Realtime subscription
   useEffect(() => {
     if (!user?.id) return;
+    const scopeKey = selectedFarmId ?? user.id;
+    const filter = selectedFarmId ? `farm_id=eq.${selectedFarmId}` : `user_id=eq.${user.id}`;
 
     const channel = supabase
-      .channel(`forensic_timeline_${user.id}_${rtId}`)
+      .channel(`forensic_timeline_${scopeKey}_${rtId}`)
       .on('postgres_changes', {
         event: 'INSERT',
         schema: 'public',
         table: 'safety_timeline',
-        filter: `user_id=eq.${user.id}`,
+        filter,
       }, () => {
         queryClient.invalidateQueries({ queryKey: ['forensic-timeline'] });
       })
       .subscribe();
 
     return () => { supabase.removeChannel(channel); };
-  }, [user?.id, queryClient]);
+  }, [user?.id, selectedFarmId, queryClient, rtId]);
 
   // Derived stats
   const mismatchCount = entries?.filter(e => e.relay_mismatch).length || 0;

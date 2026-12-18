@@ -60,12 +60,17 @@ export async function handleSafetyEvaluate(body: any, supabase: any, ctx: Safety
   const temperature = num(body?.temperature);
   const humidity = num(body?.humidity);
   const ammonia = num(body?.ammonia);
+  const normalizedState = normalizeSystemState(body?.system_state);
+  const isSurvival = normalizedState === "SURVIVAL" || bool(body?.survival_mode);
+  const isEmergency = normalizedState === "EMERGENCY" || isSurvival || bool(body?.emergency_active);
 
   const row: Record<string, unknown> = {
     user_id: ctx.userId,
     farm_id: ctx.farmId,
     shed_id: ctx.shedId,
-    system_state: normalizeSystemState(body?.system_state),
+    system_state: normalizedState,
+    emergency_active: isEmergency,
+    survival_mode: isSurvival,
     sensor_state: {
       temperature,
       temperature2: num(body?.temperature_sensor2),
@@ -88,11 +93,17 @@ export async function handleSafetyEvaluate(body: any, supabase: any, ctx: Safety
     },
     plausibility_degraded: body?.thermal_model_plausible === false,
     plausibility_reason: body?.thermal_model_plausible === false ? "THERMAL_MODEL_IMPLAUSIBLE" : null,
+    thermal_model_invalid: body?.thermal_model_plausible === false,
+    worst_case_max_temp: num(body?.worst_case_max_temp),
+    worst_case_min_temp: num(body?.worst_case_min_temp),
     airflow_verified: bool(body?.fan_effect_verified),
     airflow_ineffective: (int(body?.fan_effect_failures) ?? 0) >= 3,
     airflow_consecutive_failures: int(body?.fan_effect_failures) ?? 0,
     heater_allowed: body?.reboot_heater_locked !== true,
     heater_blocked_reason: body?.reboot_heater_locked === true ? "REBOOT_HEATER_LOCK" : null,
+    reboot_heater_locked: bool(body?.reboot_heater_locked),
+    reboot_nh3_muted: bool(body?.reboot_nh3_muted),
+    reboot_vent_purge: bool(body?.reboot_vent_purge_active),
     force_ventilation: bool(body?.reboot_vent_purge_active),
     override_active: bool(body?.override_active),
     hsi_value: num(body?.hsi_value),

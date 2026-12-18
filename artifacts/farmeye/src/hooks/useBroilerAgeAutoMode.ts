@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useToast } from '@/hooks/use-toast';
 import { useActiveBatch } from '@/hooks/useBroilerData';
 import { useFarmType } from '@/hooks/useFarmType';
@@ -136,6 +137,7 @@ export function getProfileForAge(ageDays: number): AgeProfileConfig {
  */
 export function useBroilerAgeAutoMode(enabled: boolean = true) {
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { isBroiler } = useFarmType();
   const { data: activeBatch } = useActiveBatch();
   const { toast } = useToast();
@@ -177,7 +179,7 @@ export function useBroilerAgeAutoMode(enabled: boolean = true) {
   }, [ageDays, enabled, user, isBroiler, activeBatch, currentProfile]);
 
   const applyProfile = async (profile: AgeProfileConfig) => {
-    if (!user) return;
+    if (!user || !selectedFarmId) return;
 
     try {
       const { error } = await supabase
@@ -186,13 +188,14 @@ export function useBroilerAgeAutoMode(enabled: boolean = true) {
           ...profile.settings,
           updated_at: new Date().toISOString(),
         })
-        .eq('user_id', user.id);
+        .eq('farm_id', selectedFarmId);
 
       if (error) throw error;
 
       // Create info alert about profile change
       await supabase.from('alerts').insert([{
         user_id: user.id,
+        farm_id: selectedFarmId,
         alert_type: 'temperature',
         severity: 'info',
         message: `Auto Mode: Switched to ${profile.name.en} (Day ${ageDays})`,

@@ -46,14 +46,15 @@ export async function handlePowerStatus(
       );
     }
 
-    // Check for ongoing outage
+    // Check for ongoing outage (bounded to newest row; avoid .single() crash on duplicates)
     const { data: ongoingOutage } = await supabase
       .from('power_outages')
       .select('*')
-      .eq('user_id', userId)
       .eq('device_token_id', device.id)
       .eq('is_ongoing', true)
-      .single();
+      .order('started_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
     if (!power_on) {
       // Power is OFF - start or continue tracking outage
@@ -175,7 +176,8 @@ export async function handlePowerStatus(
             is_ongoing: false,
             battery_level_end: battery_level ?? ongoingOutage.battery_level_end,
           })
-          .eq('id', ongoingOutage.id);
+          .eq('device_token_id', device.id)
+          .eq('is_ongoing', true);
 
         console.log(`Power restored for device ${device.id} after ${durationSeconds} seconds`);
 

@@ -842,6 +842,7 @@ float readHumidityFiltered();
 float readGasFiltered();
 float readPowerVoltageRMS();
 bool checkPowerFailure();
+bool detectPowerSensor();
 void calculateWaterFlow();
 
 // SVL
@@ -1073,7 +1074,12 @@ bool isPowerRelatedRestart() {
   return (restartReason == "POWER_EVENT" || restartReason == "BROWNOUT" || restartReason == "WATCHDOG");
 }
 
-void IRAM_ATTR waterPulseISR() { waterPulseCount++; }
+portMUX_TYPE waterMux = portMUX_INITIALIZER_UNLOCKED;
+void IRAM_ATTR waterPulseISR() {
+  portENTER_CRITICAL_ISR(&waterMux);
+  waterPulseCount++;
+  portEXIT_CRITICAL_ISR(&waterMux);
+}
 
 void printFarmProfile() {
   Serial.printf("  Farm Type: %s\n", getFarmTypeStr().c_str());
@@ -1192,9 +1198,18 @@ float readSingleDHTHum(DHT &sensor) {
 }
 
 float readTempFiltered() {
+  static uint8_t dht2FailCount = 0;
   float a1 = readSingleDHTTemp(dht);
   float a2 = NAN;
-  if (dht2Available) { a2 = readSingleDHTTemp(dht2); if (!isnan(a2)) temperature2 = a2; }
+  if (dht2Available) {
+    a2 = readSingleDHTTemp(dht2);
+    if (!isnan(a2)) {
+      temperature2 = a2;
+      dht2FailCount = 0;
+    } else if (++dht2FailCount >= 3) {
+      temperature2 = NAN;
+    }
+  }
   
   // Update worst-case sensor values BEFORE averaging
   if (!isnan(a1) && !isnan(a2)) {
@@ -1334,21 +1349,36 @@ float addToHumRolling(float v) {
 
 // Auto-detect ZMPT101B AC voltage module on GPIO 35.
 // A powered ZMPT101B biases its output near Vcc/2 (~1600-2500 even during mains outage);
-// a missing/grounded/rail-stuck pin sits near 0 (<500) or 4095 (>3600).
+// a floating/missing/grounded pin sits at rails or swings widely without clean bias.
 bool detectPowerSensor() {
   pinMode(POWER_SENSE_PIN, INPUT);
   long sum = 0;
-  for (int i = 0; i < 32; i++) {
-    sum += analogRead(POWER_SENSE_PIN);
+  int lo = 4095, hi = 0;
+  for (int i = 0; i < 50; i++) {
+    int s = analogRead(POWER_SENSE_PIN);
+    sum += s;
+    if (s < lo) lo = s;
+    if (s > hi) hi = s;
     delayMicroseconds(400);
   }
-  int avg = (int)(sum / 32);
-  return (avg >= 500 && avg <= 3600);
+  int avg = (int)(sum / 50);
+  return (avg >= 500 && avg <= 3600 && (hi - lo) <= 3200);
 }
 
 float readPowerVoltageRMS() {
-  long sumSq = 0; int dc = 2048;
-  for (int i = 0; i < 50; i++) { int s = analogRead(POWER_SENSE_PIN); long v = s - dc; sumSq += v*v; delayMicroseconds(400); }
+  int samples[50];
+  long sum = 0;
+  for (int i = 0; i < 50; i++) {
+    samples[i] = analogRead(POWER_SENSE_PIN);
+    sum += samples[i];
+    delayMicroseconds(400);
+  }
+  float dc = sum / 50.0f;
+  float sumSq = 0.0f;
+  for (int i = 0; i < 50; i++) {
+    float v = samples[i] - dc;
+    sumSq += v * v;
+  }
   float rms = sqrt(sumSq / 50.0f);
   return (rms / 300.0f) * 230.0f;
 }
@@ -1577,7 +1607,7 @@ void sensorManagerTick() {
     if (!fullSensorSafety) sensorErrorMode = isnan(rawT) || isnan(rawH);
     temperature = tValidated + farmConfig.tempOffset;  // SVL-validated only
     humidity = hValidated;                              // SVL-validated only
-    lastValidSensor = millis();
+    if (!isnan(tValidated) && !isnan(hValidated)) lastValidSensor = millis();
   }
   // If sensors offline >90s, sensorErrorMode set by svlCheckSensorOffline()
 
@@ -1601,13 +1631,12 @@ void sensorManagerTick() {
   // Step 7: OFF still reports readings, but sensor loss does not drive relays.
   if (fullSensorSafety) svlCheckSensorOffline();
 
-  if (waterPulseCount > 0) { lastWaterPulse = millis(); waterPulseCount = 0; waterFailureMode = false; }
-  else if (millis() - lastWaterPulse > WATER_TIMEOUT) waterFailureMode = true;
-
   powerOn = !checkPowerFailure();
   if (!gasWarmupDone && millis() - gasWarmupStart >= GAS_WARMUP_DURATION) gasWarmupDone = true;
 
   calculateWaterFlow();
+  if (waterFlow > 0.0f) waterFailureMode = false;
+  else if (millis() - lastWaterPulse > WATER_TIMEOUT) waterFailureMode = true;
   currentHSI = calculateHSI(temperature, humidity);
   // LDR: re-detect every 5 min while missing (boot in darkness reads ~0 and
   // looks "not connected"; also covers wiring fixed without a reboot).
@@ -1630,12 +1659,22 @@ float waterPulsesPerLiter = 450.0f;  // User-configurable via cloud settings
 
 void calculateWaterFlow() {
   static unsigned long lastCalc = 0;
-  static unsigned long lastPulses = 0;
   unsigned long now = millis();
-  if (now - lastCalc < 1000) return;
-  unsigned long p = waterPulseCount - lastPulses;
-  lastPulses = waterPulseCount;
-  waterFlow = (p / waterPulsesPerLiter) * 60.0f;  // Uses calibrated value
+  unsigned long elapsedMs = now - lastCalc;
+  if (lastCalc == 0) { lastCalc = now; return; }
+  if (elapsedMs < 1000) return;
+
+  unsigned long p = 0;
+  portENTER_CRITICAL(&waterMux);
+  p = waterPulseCount;
+  waterPulseCount = 0;
+  portEXIT_CRITICAL(&waterMux);
+
+  if (p > 0) {
+    lastWaterPulse = now;
+    waterFailureMode = false;
+  }
+  waterFlow = (p / waterPulsesPerLiter) * (60000.0f / (float)elapsedMs);
   lastCalc = now;
 }
 
@@ -1885,6 +1924,12 @@ void relayManagerApply() {
 }
 
 void updateLightingWithFade() {
+  if (manualAbsolute()) {
+    fadeInProgress = false;
+    targetBrightness = lightOn ? 100 : 0;
+    lightBrightness = targetBrightness;
+    return;
+  }
   if (fadeInProgress) {
     unsigned long elapsed = millis() - fadeStartTime;
     unsigned long fadeDuration = 10UL * 60000UL; // 10 min default
@@ -1969,6 +2014,7 @@ bool forceApplyManualRelay(String type, bool value) {
     digitalWrite(ALARM_RELAY_PIN, value ? LOW : HIGH);
     lastAlarmChangeTime = millis();
     if (floorOwned) floorAlarmIntent = value;
+    if (sirenForced) snapAlarm = value;
   } else if (type == "circulation_fan") {
     relayTarget.circulationFan = value; circulationFanOn = value;
     digitalWrite(CIRCULATION_RELAY_PIN, value ? LOW : HIGH);
@@ -2072,10 +2118,16 @@ int evaluateHysteresisChannel(HystChannel &ch, float val, bool inv) {
 }
 
 void updateHysteresisThresholds() {
+  auto setStageBounds = [](HystStage &s, float onT, float offT) {
+    s.onThreshold = onT;
+    s.offThreshold = offT;
+    if (s.minOnTime == 0) s.minOnTime = HYST_MIN_ON_MS;
+    if (s.minOffTime == 0) s.minOffTime = HYST_MIN_OFF_MS;
+  };
   if (isLayer()) {
-    hystFan.stages[0] = {rules.tempMax, rules.tempMax-2, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
-    hystFan.stages[1] = {LAYER_TEMP_FAN_HIGH, LAYER_TEMP_FAN_HIGH-2, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
-    hystFan.stages[2] = {LAYER_TEMP_ALARM, LAYER_TEMP_ALARM-2, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
+    setStageBounds(hystFan.stages[0], rules.tempMax, rules.tempMax - 2);
+    setStageBounds(hystFan.stages[1], rules.tempFanHigh, rules.tempFanHigh - 2);
+    setStageBounds(hystFan.stages[2], rules.tempAlarm, rules.tempAlarm - 2);
     hystFan.stageCount = 3;
     // Layer heater: use the cloud-configured ON/OFF temps (advanced_automation)
     // instead of the fixed LAYER_TEMP_HEATER constant. Sanity-clamped so a bad
@@ -2085,23 +2137,23 @@ void updateHysteresisThresholds() {
       float hOff = heaterSettings.layerOffTemp;
       if (!(hOn > 0) || hOn < 5 || hOn > 30) hOn = rules.tempHeaterOn;
       if (!(hOff > hOn + 0.5f) || hOff > 32) hOff = hOn + 2.0f;
-      hystHeater.stages[0] = {hOn, hOff, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
+      setStageBounds(hystHeater.stages[0], hOn, hOff);
     }
     hystHeater.stageCount = 1;
-    hystAlarm.stages[0] = {LAYER_TEMP_ALARM, LAYER_TEMP_ALARM-2, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
+    setStageBounds(hystAlarm.stages[0], rules.tempAlarm, rules.tempAlarm - 2);
     hystAlarm.stageCount = 1;
   } else {
     float t = rules.tempTarget;
-    hystFan.stages[0] = {t+2,t, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
-    hystFan.stages[1] = {t+4,t+2, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
-    hystFan.stages[2] = {t+6,t+4, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
+    setStageBounds(hystFan.stages[0], t + 2, t);
+    setStageBounds(hystFan.stages[1], t + 4, t + 2);
+    setStageBounds(hystFan.stages[2], t + 6, t + 4);
     hystFan.stageCount = 3;
-    hystHeater.stages[0] = {t-heaterSettings.tolerance, t+heaterSettings.tolerance, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
+    setStageBounds(hystHeater.stages[0], t - heaterSettings.tolerance, t + heaterSettings.tolerance);
     hystHeater.stageCount = 1;
-    hystAlarm.stages[0] = {rules.tempAlarm, rules.tempAlarm-2, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
+    setStageBounds(hystAlarm.stages[0], rules.tempAlarm, rules.tempAlarm - 2);
     hystAlarm.stageCount = 1;
   }
-  hystFogger.stages[0] = {foggerSettings.startTemp, foggerSettings.stopTemp, false, 0, 0, HYST_MIN_ON_MS, HYST_MIN_OFF_MS};
+  setStageBounds(hystFogger.stages[0], foggerSettings.startTemp, foggerSettings.stopTemp);
   hystFogger.stageCount = 1;
 }
 
@@ -2163,18 +2215,14 @@ void automationEngineTick() {
       heaterManualOverride = false; heaterManualTime = 0;
     }
 
-    // Danger detection stays alive — for the siren, the display and the app.
-    float mTemp = dht2Available ? max(temperature, temperature2) : temperature;
-    if (!isnan(mTemp) && mTemp >= HARD_FLOOR_TEMP_C) {
-      if (!hardFloorActive) {
-        hardFloorActive = true;
-        Serial.printf("🔥 [MANUAL] DANGER: T=%.1f°C ≥ %.1f°C → siren only (relays stay as operator set)\n",
-                      mTemp, HARD_FLOOR_TEMP_C);
-      }
-    } else if (hardFloorActive && !isnan(mTemp) && mTemp <= (HARD_FLOOR_TEMP_C - HARD_FLOOR_HYST_C)) {
-      hardFloorActive = false;
-      Serial.printf("✅ [MANUAL] DANGER CLEARED: T=%.1f°C\n", mTemp);
+    // Keep state evaluation alive (monitoring only) so siren clears once danger resolves.
+    SystemState monitored = evaluateState();
+    if (monitored != currentState) {
+      transitionTo(monitored, "manual_monitor");
     }
+
+    // Danger detection stays alive — for the siren, the display and the app.
+    hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature, temperature2, dht2Available);
 
     bool dangerNow = hardFloorActive || sensorErrorMode || nh3ThresholdBreached ||
                      safetyEngine.lastResult.forceFanOn ||
@@ -2197,7 +2245,10 @@ void automationEngineTick() {
     return;  // ম্যানুয়াল — সাইরেন ছাড়া আর কোনো অটোমেশন/সুরক্ষা হস্তক্ষেপ নেই
 
   }
-  sirenForced = false;
+  if (sirenForced) {
+    requestAlarm(snapAlarm);
+    sirenForced = false;
+  }
 
 
 
@@ -2231,28 +2282,24 @@ void automationEngineTick() {
   // ════ ALWAYS-ON HARD FLOOR (works even when safety engine OFF) ════
   // If actual temperature exceeds HARD_FLOOR_TEMP_C, force fan + alarm ON.
   // This is the minimum livestock-protection guarantee in every firmware build.
-  float hfTemp = dht2Available ? max(temperature, temperature2) : temperature;
-  if (hfTemp >= HARD_FLOOR_TEMP_C) {
-    if (!hardFloorActive) {
-      hardFloorActive = true;
-      Serial.printf("🔥 HARD FLOOR ENGAGED: T=%.1f°C ≥ %.1f°C → Fan+Alarm forced ON\n", hfTemp, HARD_FLOOR_TEMP_C);
-    }
-    requestFan(true, "HIGH");
-    requestAlarm(true);
-  } else if (hardFloorActive && hfTemp <= (HARD_FLOOR_TEMP_C - HARD_FLOOR_HYST_C)) {
-    hardFloorActive = false;
-    Serial.printf("✅ HARD FLOOR RELEASED: T=%.1f°C\n", hfTemp);
-  }
+  hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature, temperature2, dht2Available);
 
-  // AUTO mode: safety arbiter outputs are always applied. Never allow a
-  // manual/stop_automation/config toggle to disable critical controls.
-  if (safetyEngine.lastResult.forceFanOn)    requestFan(true, "HIGH");
-  if (safetyEngine.lastResult.forceHeaterOff) requestHeater(false);
-  if (safetyEngine.lastResult.forceHeaterOn)  requestHeater(true);
+  auto enforceAutoSafetyArbiter = [&]() {
+    if (hardFloorActive) {
+      requestFan(true, "HIGH");
+      requestAlarm(true);
+    }
+    if (safetyEngine.lastResult.forceFanOn)     requestFan(true, "HIGH");
+    if (safetyEngine.lastResult.forceHeaterOff) requestHeater(false);
+    if (safetyEngine.lastResult.forceHeaterOn && !safetyEngine.lastResult.forceHeaterOff) {
+      requestHeater(true);
+    }
+  };
 
   // Emergency Survival overrides everything (only when safety engine enabled)
   if (emergencySurvivalMode) {
     runEmergencySurvivalCycles();
+    enforceAutoSafetyArbiter();
     return;
   }
 
@@ -2261,12 +2308,16 @@ void automationEngineTick() {
   // During purge: ALL sensor readings are ignored, no state evaluation occurs
   if (purgeActive) {
     checkPowerRecoveryPurge();
+    enforceAutoSafetyArbiter();
     return;  // Skip evaluateState(), checkEmergencyTriggers(), and all control logic
   }
 
   // Check emergency triggers
   checkEmergencyTriggers();
-  if (emergencySurvivalMode) return;
+  if (emergencySurvivalMode) {
+    enforceAutoSafetyArbiter();
+    return;
+  }
 
   // Evaluate state machine
   SystemState newState = evaluateState();
@@ -2281,6 +2332,7 @@ void automationEngineTick() {
   // ═══════════════════════════════════════════════════════════════
   if (currentState == STATE_SENSOR_FAIL && !emergencySurvivalMode) {
     enterESM("SENSOR_FAIL_AUTO");
+    enforceAutoSafetyArbiter();
     return;
   }
 
@@ -2300,6 +2352,9 @@ void automationEngineTick() {
 
   // Run control logic based on state
   runControlLogic();
+
+  // Final authority: arbiter outputs and hard floor win over all comfort logic.
+  enforceAutoSafetyArbiter();
 
   // Safety checks
   esp_task_wdt_reset();
@@ -3053,7 +3108,7 @@ void gsmInit() {
   // the PCB; module reset is done in software with AT+CFUN=1,1 below.
   gsmSerial.begin(GSM_BAUD, SERIAL_8N1, GSM_RX_PIN, GSM_TX_PIN);
   gsmSerial.println("AT+CFUN=1,1");   // soft reset (replaces hardware RST pulse)
-  { unsigned long w = millis(); while (millis() - w < 1500) { while (gsmSerial.available()) gsmSerial.read(); yield(); } }
+  { unsigned long w = millis(); while (millis() - w < 1500) { esp_task_wdt_reset(); while (gsmSerial.available()) gsmSerial.read(); yield(); } }
 
   
   // Quick AT test (with short timeout)
@@ -3061,6 +3116,7 @@ void gsmInit() {
   unsigned long start = millis();
   String resp = "";
   while (millis() - start < 2000) {
+    esp_task_wdt_reset();
     while (gsmSerial.available()) resp += (char)gsmSerial.read();
     if (resp.indexOf("OK") != -1) { gsmInitialized = true; break; }
     yield();
@@ -3068,14 +3124,15 @@ void gsmInit() {
   
   if (gsmInitialized) {
     gsmSerial.println("ATE0");
-    unsigned long w2 = millis(); while(millis()-w2 < 500) { while(gsmSerial.available()) gsmSerial.read(); yield(); }
+    unsigned long w2 = millis(); while(millis()-w2 < 500) { esp_task_wdt_reset(); while(gsmSerial.available()) gsmSerial.read(); yield(); }
     gsmSerial.println("AT+CMGF=1");
-    unsigned long w3 = millis(); while(millis()-w3 < 500) { while(gsmSerial.available()) gsmSerial.read(); yield(); }
+    unsigned long w3 = millis(); while(millis()-w3 < 500) { esp_task_wdt_reset(); while(gsmSerial.available()) gsmSerial.read(); yield(); }
     
     // Check network (non-blocking - will retry in queue processing)
     gsmSerial.println("AT+CREG?");
     unsigned long w4 = millis(); resp = "";
     while(millis()-w4 < 3000) {
+      esp_task_wdt_reset();
       while(gsmSerial.available()) resp += (char)gsmSerial.read();
       if (resp.indexOf("+CREG: 0,1") != -1 || resp.indexOf("+CREG: 0,5") != -1) {
         gsmNetworkReady = true; break;
@@ -3401,6 +3458,7 @@ void sendCommandAck(const String &id, const String &lease, bool success, const c
   if (!success && error != nullptr && error[0] != '\0') adoc["acks"][0]["error"] = error;
   String ap; serializeJson(adoc, ap);
   attachSignature(cloudHttp, ap);
+  esp_task_wdt_reset();
   cloudHttp.POST(ap);
   cloudHttp.end();
   esp_task_wdt_reset();
@@ -3459,6 +3517,7 @@ void syncWithCloud() {
   doc["offline_buffer_count"] = offlineBufCount;
   doc["ota_status"] = otaStatus;
   doc["ota_progress"] = otaProgress;
+  doc["power_sensor_present"] = powerSenseAvailable;
   doc["online_duration_seconds"] = onlineDurationSec;
   doc["offline_duration_seconds"] = offlineDurationSec;
   doc["circulation_fan_on"] = circulationFanOn;
@@ -3491,6 +3550,7 @@ void syncWithCloud() {
 
   if (httpCode == 200) {
     String response = http.getString();
+    http.end();   // free shared client before handleCloudResponse / offlineBufferSync
     handleCloudResponse(response);
     cloudConnected = true;
     lastCloudSync = millis();
@@ -3504,13 +3564,13 @@ void syncWithCloud() {
     }
     if (offlineBufCount > 0) offlineBufferSync();
   } else {
+    http.end();
     consecutiveSuccessfulSyncs = 0;
     if (consecutiveFailedSyncs < 65535) consecutiveFailedSyncs++;
     if (millis() - lastCloudSync > CLOUD_TIMEOUT) {
       failsafeMode = true; cloudConnected = false;
     }
   }
-  http.end();
 }
 
 // ─── Shared cloud-config appliers ───────────────────────────────────────
@@ -3891,15 +3951,18 @@ void handleCloudResponse(String response) {
   }
   if (doc.containsKey("lighting_schedule")) applyLightingObject(doc["lighting_schedule"]);
   if (doc.containsKey("lighting")) applyLightingObject(doc["lighting"]);
+  if (doc.containsKey("settings_version")) {
+    cachedSettingsVersion = doc["settings_version"].as<unsigned long>();
+  }
   if (doc.containsKey("farm_type")) applyCloudFarmType(doc["farm_type"].as<String>());
-  if (doc.containsKey("settings")) applyFarmSettingsObject(doc["settings"]);
-  if (doc.containsKey("advanced_automation")) applyAdvancedAutomationObject(doc["advanced_automation"]);
-  // Bird age from cloud — layer farms use bird_age_days (weeks*7), broiler uses batch age.
+  // Bird age MUST be resolved before settings/thresholds so loadBroilerRules() never overwrites cloud rules.
   if (doc.containsKey("bird_age_days")) {
     updateAgeFromServer(doc["bird_age_days"]);
   } else if (doc.containsKey("broiler_age_days") && isBroiler()) {
     updateAgeFromServer(doc["broiler_age_days"]);
   }
+  if (doc.containsKey("settings")) applyFarmSettingsObject(doc["settings"]);
+  if (doc.containsKey("advanced_automation")) applyAdvancedAutomationObject(doc["advanced_automation"]);
   // ═══ Water flow sensor calibration from cloud ═══
   if (doc.containsKey("water_pulses_per_liter")) {
     float newCal = doc["water_pulses_per_liter"].as<float>();
@@ -4037,6 +4100,9 @@ void fetchConfig() {
   // /config sends camelCase "farmType"; /sync sends "farm_type" — accept both
   if (doc.containsKey("farm_type")) applyCloudFarmType(doc["farm_type"].as<String>());
   else if (doc.containsKey("farmType")) applyCloudFarmType(doc["farmType"].as<String>());
+  // Apply bird age BEFORE thresholds/hsi so loadBroilerRules() never clobbers cloud thresholds.
+  if (doc.containsKey("bird_age_days")) updateAgeFromServer(doc["bird_age_days"]);
+  else if (doc.containsKey("broiler_age_days") && isBroiler()) updateAgeFromServer(doc["broiler_age_days"]);
 
   // Nested camelCase blocks from /config
   if (doc.containsKey("thresholds")) {
@@ -4088,8 +4154,6 @@ void fetchConfig() {
     syncedBaseMinuteOfDay = currentHour * 60 + currentMinute;
     lastTimeSync = millis(); timeValid = true;
   }
-  if (doc.containsKey("bird_age_days")) updateAgeFromServer(doc["bird_age_days"]);
-  else if (doc.containsKey("broiler_age_days") && isBroiler()) updateAgeFromServer(doc["broiler_age_days"]);
 
   // ═══ Per-device override release (AUTO mode only) ═══
   // The cloud reports which timed overrides are still active. When the operator
@@ -4380,16 +4444,21 @@ void updateAgeFromServer(int newAge) {
   // Layer farms also need cloud age (weeks*7) for the display and lighting logic.
   if (newAge <= 0) return;
 
+  // Unchanged age: update RAM sync state only — never erase/write EEPROM flash or reset 24h jump gate.
+  if (newAge == farmConfig.chickAgeDays) {
+    ageFromServer = true; ageSource = "SERVER";
+    lastAgeSyncMillis = millis(); lastAgeIncreaseMillis = millis();
+    return;
+  }
+
   // Bird age validation: reject if outside range or jump too large in 24h
   if (!safetyEngine.validateAgeChange(newAge, farmConfig.chickAgeDays)) {
     Serial.printf("⚠️ AGE REJECTED by safety engine: %d → %d\n", farmConfig.chickAgeDays, newAge);
     return; // Keep current age
   }
 
-  if (newAge != farmConfig.chickAgeDays) {
-    farmConfig.chickAgeDays = newAge;
-    if (isBroiler()) loadBroilerRules();
-  }
+  farmConfig.chickAgeDays = newAge;
+  if (isBroiler()) loadBroilerRules();
   ageFromServer = true; ageSource = "SERVER";
   lastAgeSyncMillis = millis(); lastAgeIncreaseMillis = millis();
   saveFarmProfile();
@@ -5069,7 +5138,8 @@ void checkOTAUpdate() {
   esp_task_wdt_reset();
   if (code == 200) {
     String resp = http.getString();
-    DynamicJsonDocument doc(1024);
+    http.end();   // free shared client before any OTA download or return
+    DynamicJsonDocument doc(2048);
     if (deserializeJson(doc, resp) == DeserializationError::Ok) {
       if (doc["update_available"] | false) {
         String newVer = doc["version"] | "";
@@ -5077,7 +5147,6 @@ void checkOTAUpdate() {
         // RULE 1: Never update to same or older version
         if (newVer == String(FIRMWARE_VERSION)) {
           Serial.printf("⚠️ OTA: Target v%s is same as current — skipping\n", newVer.c_str());
-          http.end();
           return;
         }
         if (newVer.length() > 0 && compareVersions(FIRMWARE_VERSION, newVer)) {
@@ -5104,7 +5173,6 @@ void checkOTAUpdate() {
               !metadataUsesTrustedKey(otaPendingSigningKey)) {
             Serial.println("🛑 OTA: missing digest/signature or trusted key — refusing update");
             otaStatus = "signature_required";
-            http.end();
             return;
           }
           Serial.printf("🔄 OTA: Update available v%s → v%s (size=%d)\n", FIRMWARE_VERSION, newVer.c_str(), otaPendingSize);
@@ -5117,8 +5185,9 @@ void checkOTAUpdate() {
         }
       }
     }
+  } else {
+    http.end();
   }
-  http.end();
 }
 
 void performOTAUpdate() {
@@ -5166,9 +5235,12 @@ void performOTAUpdate() {
     return;
   }
   
-  // Download firmware
+  // Download firmware with bounded TLS handshake + timeout (separate TLS client for storage host)
+  WiFiClientSecure otaTls;
+  otaTls.setInsecure();
+  otaTls.setHandshakeTimeout(CLOUD_TLS_HANDSHAKE_SEC);
   HTTPClient http;
-  http.begin(otaPendingUrl);
+  http.begin(otaTls, otaPendingUrl);
   http.setConnectTimeout(CLOUD_CONNECT_TIMEOUT_MS);
   http.setTimeout(5000);
   esp_task_wdt_reset();
@@ -5209,8 +5281,12 @@ void performOTAUpdate() {
     // If lethal condition detected → ABORT OTA immediately.
     // ═══════════════════════════════════════════════════════════
     float otaTemp = dht.readTemperature();
-    bool otaSensorOk = !isnan(otaTemp);
-    if (safetyEngine.otaSafetyCheck(otaTemp, otaSensorOk)) {
+    float otaTemp2 = dht2Available ? dht2.readTemperature() : NAN;
+    bool otaSensorOk = !isnan(otaTemp) || !isnan(otaTemp2);
+    float otaHot = !isnan(otaTemp) && !isnan(otaTemp2) ? max(otaTemp, otaTemp2)
+                 : (!isnan(otaTemp) ? otaTemp : otaTemp2);
+    if (!isnan(otaHot)) otaHot += farmConfig.tempOffset;
+    if (safetyEngine.otaSafetyCheck(otaHot, otaSensorOk)) {
       Serial.println("🔴 OTA ABORTED: Safety invariant violated during download");
       esp_ota_abort(otaHandle);
       otaInProgress = false; otaStatus = "safety_abort";
@@ -5386,7 +5462,8 @@ void offlineBufferRestore() {
 }
 
 void offlineBufferSync() {
-  // Phase 3: Real bulk flush via /sensor-batch (max 50 per request).
+  // Phase 3: Flush one bounded batch (max 20) per sync cycle so JSON fits in 8KB
+  // and the 500ms safety arbiter is never stalled back-to-back.
   if (!wifiConnected || offlineBufCount == 0) {
     offlineBufCount = 0; offlineBufHead = 0;
     preferences.begin("offline_buf", false);
@@ -5396,55 +5473,48 @@ void offlineBufferSync() {
     return;
   }
 
-  // Compute oldest index in ring
   int start = (offlineBufHead - offlineBufCount + OFFLINE_BUFFER_SIZE) % OFFLINE_BUFFER_SIZE;
-  int total = offlineBufCount;
-  int sent = 0;
+  int batch = min(20, offlineBufCount);
 
-  while (sent < total) {
-    int batch = min(50, total - sent);
-    HTTPClient &http = cloudHttp;
-    String url = String(API_URL) + "/sensor-batch";
-    cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
-    http.addHeader("Content-Type", "application/json");
-    http.addHeader("x-device-token", activeDeviceToken.c_str());
-    esp_task_wdt_reset();
+  HTTPClient &http = cloudHttp;
+  String url = String(API_URL) + "/sensor-batch";
+  cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("x-device-token", activeDeviceToken.c_str());
+  esp_task_wdt_reset();
 
-    DynamicJsonDocument doc(8192);
-    JsonArray arr = doc.createNestedArray("readings");
-    for (int i = 0; i < batch; i++) {
-      int idx = (start + sent + i) % OFFLINE_BUFFER_SIZE;
-      OfflineRecord &r = offlineBuffer[idx];
-      JsonObject o = arr.createNestedObject();
-      o["t_offset_ms"] = (long)(millis() - r.timestamp);
-      o["temperature"] = r.temperature;
-      o["humidity"] = r.humidity;
-      o["ammonia"] = r.ammonia;
-      o["water_usage"] = r.waterFlow;
-      o["hsi"] = r.hsi;
-      o["power_on"] = r.powerOn;
-      o["fan_speed"] = r.fanSpeed;
-      o["state"] = r.systemState;
-    }
-    String payload; serializeJson(doc, payload);
-    attachSignature(http, payload);
-    int code = http.POST(payload);
-    http.end();
-    esp_task_wdt_reset();
-
-    if (code != 200) {
-      Serial.printf("[OFFLINE] batch flush failed code=%d, will retry later\n", code);
-      return; // keep buffer for next attempt
-    }
-    sent += batch;
-    Serial.printf("[OFFLINE] flushed %d/%d readings\n", sent, total);
+  DynamicJsonDocument doc(8192);
+  JsonArray arr = doc.createNestedArray("readings");
+  for (int i = 0; i < batch; i++) {
+    int idx = (start + i) % OFFLINE_BUFFER_SIZE;
+    OfflineRecord &r = offlineBuffer[idx];
+    JsonObject o = arr.createNestedObject();
+    o["t_offset_ms"] = (long)(millis() - r.timestamp);
+    o["temperature"] = r.temperature;
+    o["humidity"] = r.humidity;
+    o["ammonia"] = r.ammonia;
+    o["water_usage"] = r.waterFlow;
+    o["hsi"] = r.hsi;
+    o["power_on"] = r.powerOn;
+    o["fan_speed"] = r.fanSpeed;
+    o["state"] = r.systemState;
   }
+  String payload; serializeJson(doc, payload);
+  attachSignature(http, payload);
+  int code = http.POST(payload);
+  http.end();
+  esp_task_wdt_reset();
 
-  offlineBufCount = 0; offlineBufHead = 0;
-  preferences.begin("offline_buf", false);
-  preferences.putUInt("count", 0);
-  preferences.putUInt("head", 0);
-  preferences.end();
+  if (code != 200) {
+    Serial.printf("[OFFLINE] batch flush failed code=%d, will retry later\n", code);
+    return;
+  }
+  offlineBufCount -= batch;
+  Serial.printf("[OFFLINE] flushed %d readings (%d remaining)\n", batch, offlineBufCount);
+  if (offlineBufCount <= 0) {
+    offlineBufCount = 0;
+    offlineBufHead = 0;
+  }
 }
 
 // --- Phase 3: Command idempotency cache ---
@@ -5693,7 +5763,11 @@ void setup() {
       while (millis() - rw < 2500) { esp_task_wdt_reset(); yield(); }
     }
   }
-  if (sensorOK) lastValidSensor = millis();
+  if (sensorOK) {
+    temperature = testT + farmConfig.tempOffset;
+    humidity = testH;
+    lastValidSensor = millis();
+  }
 
   float testT2 = dht2.readTemperature();
   if (isnan(testT2)) {
@@ -5702,6 +5776,7 @@ void setup() {
     testT2 = dht2.readTemperature();
   }
   dht2Available = !isnan(testT2);
+  if (dht2Available) temperature2 = testT2;
   Serial.printf("  DHT#1: %s  DHT#2: %s\n", sensorOK ? "OK" : "FAIL", dht2Available ? "OK" : "N/A");
 
   if (!sensorOK) {
@@ -5718,6 +5793,7 @@ void setup() {
   // --- Farm Profile ---
   EEPROM.begin(EEPROM_SIZE);
   loadFarmProfile();
+  if (sensorOK) temperature = testT + farmConfig.tempOffset;
   if (isBroiler()) { loadAgeTickTime(); lastAgeIncreaseMillis = millis(); }
   if (isLayer()) loadLayerRules(); else loadBroilerRules();
 
@@ -6463,18 +6539,26 @@ void loop() {
   displayManagerTick();
 
 
-  // --- Manual Override Button Check (overflow-safe) ---
+  // --- Manual Override Button Check (overflow-safe, single toggle per press) ---
   static unsigned long btnPressStart = 0;
   static bool btnWasPressed = false;
+  static bool btnHandled = false;
   bool btnPressed = (digitalRead(MANUAL_OVERRIDE_BTN) == LOW);
-  if (btnPressed && !btnWasPressed) { btnPressStart = now; btnWasPressed = true; }
-  if (!btnPressed && btnWasPressed) { btnWasPressed = false; }
-  if (btnPressed && btnWasPressed && safeElapsed(now, btnPressStart) >= 3000) {
+  if (!btnPressed) {
+    btnWasPressed = false;
+    btnHandled = false;
+  } else if (!btnWasPressed && !btnHandled) {
+    btnPressStart = now;
+    btnWasPressed = true;
+  } else if (btnWasPressed && !btnHandled && safeElapsed(now, btnPressStart) >= 3000) {
     localManualOverride = !localManualOverride;
     if (localManualOverride) {
       floorOwned = false;
     } else {
-      sirenForced = false;
+      if (sirenForced) {
+        requestAlarm(snapAlarm);
+        sirenForced = false;
+      }
       fanManualOverride = false; fanManualTime = 0;
       heaterManualOverride = false; heaterManualTime = 0;
       foggerManualOverride = false; foggerManualTime = 0;
@@ -6487,8 +6571,8 @@ void loop() {
     localModeChangePending = true;
     Serial.printf("🔘 Manual Override: %s (queued for cloud sync)\n", localManualOverride ? "ON" : "OFF");
     persistModeState();   // sticky across reboot / outage
-    lastCloudSyncAttempt = 0; // trigger immediate syncWithCloud() if WiFi is up
-    btnWasPressed = false;
+    lastCloudSyncAttempt = now - CLOUD_SYNC_INTERVAL; // trigger immediate syncWithCloud() even early after boot
+    btnHandled = true;
   }
 
   // --- Sticky mode: persist mode + operator relay intent when it changes ---

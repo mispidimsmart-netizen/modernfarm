@@ -51,6 +51,13 @@ export const CriticalAlertBanner = memo(function CriticalAlertBanner() {
 
   const handleAck = () => {
     setDismissedIds(prev => new Set(prev).add(top.id));
+    if (top.id.startsWith('group_')) {
+      const childIds = (top.childAlerts ?? [])
+        .map(c => c.id)
+        .filter(cid => !cid.startsWith('synthetic_') && !cid.startsWith('group_'));
+      childIds.forEach(cid => ack.mutate(cid));
+      return;
+    }
     ack.mutate(top.id);
   };
 

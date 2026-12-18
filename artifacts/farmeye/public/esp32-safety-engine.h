@@ -327,6 +327,7 @@ public:
   void setFullSafetyEnabled(bool enabled) {
     if (_fullSafetyEnabled == enabled) return;
     _fullSafetyEnabled = enabled;
+    _hardFloorOnlyActive = false; // clear 40-42C hysteresis latch across mode transitions
     lastArbiterTick = 0; // do not return a stale full-safety decision after opt-out
     lastResult = {false, false, false, false, false, false, false, "NORMAL"};
     backendSafetyActive = false;
@@ -507,6 +508,13 @@ public:
       _directWriteRelay(fanPin, true);
     }
     
+    // ── Track heater runtime transitions automatically for INV-3 cap ──
+    if (heaterCurrentlyOn && !_heaterRunning) {
+      notifyHeaterOn();
+    } else if (!heaterCurrentlyOn && _heaterRunning) {
+      notifyHeaterOff();
+    }
+
     // ── Heater max runtime enforcement (INV-3: cannot block safety) ──
     // The heater cooldown is enforced EXCEPT when INV-2 is active.
     if (_heaterRunning && !result.forceHeaterOn) {
@@ -598,6 +606,13 @@ public:
 
   // ─── THERMAL MODEL PLAUSIBILITY ───
   void checkThermalPlausibility(float actualTemp, bool fanOn, bool heaterOn, unsigned long now) {
+    if (isnan(actualTemp) || actualTemp < -10.0f || actualTemp > 60.0f) {
+      thermalModel.implausibleCount++;
+      thermalModel.sensorPlausible = false;
+      thermalModel.implausibleReason = "Out-of-range temperature";
+      thermalModel.lastModelUpdate = now;
+      return;
+    }
     if (thermalModel.lastModelUpdate == 0) {
       thermalModel.expectedTemp = actualTemp;
       thermalModel.lastModelUpdate = now;
@@ -605,29 +620,31 @@ public:
     }
     float elapsedMin = _safeElapsed(now, thermalModel.lastModelUpdate) / 60000.0f;
     if (elapsedMin < 1.0f) return;
-    
+
     float rate = 0.0f;
     if (heaterOn) rate = THERMAL_HEATER_RATE_PER_MIN;
     else if (fanOn) rate = THERMAL_FAN_RATE_PER_MIN;
-    
-    thermalModel.expectedTemp += rate * elapsedMin;
-    thermalModel.expectedTemp = constrain(thermalModel.expectedTemp, 0.0f, 55.0f);
-    
-    float deviation = abs(actualTemp - thermalModel.expectedTemp);
-    if (deviation > THERMAL_MAX_DEVIATION_C) {
+
+    float predicted = constrain(thermalModel.expectedTemp + rate * elapsedMin, 0.0f, 55.0f);
+    float actualRate = (actualTemp - thermalModel.expectedTemp) / elapsedMin;
+    float deviation = abs(actualTemp - predicted);
+
+    if (abs(actualRate) > 6.0f && deviation > THERMAL_MAX_DEVIATION_C) {
       thermalModel.implausibleCount++;
       thermalModel.sensorPlausible = false;
-      thermalModel.implausibleReason = "Deviation " + String(deviation, 1) + 
-        "°C (actual=" + String(actualTemp, 1) + " expected=" + 
-        String(thermalModel.expectedTemp, 1) + ")";
+      thermalModel.implausibleReason = "Impossible slew " + String(actualRate, 1) +
+        "°C/min (actual=" + String(actualTemp, 1) + " expected=" +
+        String(predicted, 1) + ")";
       Serial.printf("[ARBITER] THERMAL FAIL #%d: %s\n",
                     thermalModel.implausibleCount, thermalModel.implausibleReason.c_str());
     } else {
       thermalModel.implausibleCount = 0;
       thermalModel.sensorPlausible = true;
-      thermalModel.expectedTemp = actualTemp;
       thermalModel.implausibleReason = "";
     }
+    // Re-converge expectedTemp toward actualTemp via complementary filter so
+    // cold-boot offsets or open-door shifts never latch sensorPlausible = false.
+    thermalModel.expectedTemp = constrain(0.7f * actualTemp + 0.3f * predicted, 0.0f, 55.0f);
     thermalModel.lastModelUpdate = now;
   }
 
@@ -725,8 +742,11 @@ public:
       }
       return false;
     }
+    // Refresh sensor timestamp before timeout check so multi-20s OTA downloads do not
+    // self-abort while sensors are healthy; tolerate single transient read glitches.
+    if (sensorValid) _lastSensorUpdate = millis();
     // Run a mini-arbiter: check lethal invariants only
-    if (!sensorValid || _safeElapsed(millis(), _lastSensorUpdate) > SENSOR_MISSING_TIMEOUT_MS) {
+    if (_safeElapsed(millis(), _lastSensorUpdate) > SENSOR_MISSING_TIMEOUT_MS) {
       // Sensor gone during OTA → abort, force fan
       _directWriteRelay(fanPin, true);
       _directWriteRelay(heaterPin, false);
