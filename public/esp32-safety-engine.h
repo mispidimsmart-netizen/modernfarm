@@ -140,7 +140,7 @@ struct ActuatorEffectTracker {
 // ─── THERMAL MODEL STATE ───
 struct ThermalModelState {
   float expectedTemp;
-  float lastModelUpdate;
+  unsigned long lastModelUpdate;   // millis() — must stay integer (float loses ms precision after ~4.66h)
   bool sensorPlausible;
   int implausibleCount;
   String implausibleReason;
@@ -227,8 +227,13 @@ public:
 
   // ─── INIT ───
   void begin(int _fanPin, int _heaterPin, int _alarmPin) {
+    // The sketch may own the single watchdog init (define
+    // SAFETY_ENGINE_SKIP_WDT_INIT before including this header) so the
+    // watchdog is never configured twice with different timeouts.
+#ifndef SAFETY_ENGINE_SKIP_WDT_INIT
     esp_task_wdt_init(WDT_TIMEOUT_SEC, true);
     esp_task_wdt_add(NULL);
+#endif
     
     fanPin = _fanPin;
     heaterPin = _heaterPin;
@@ -563,7 +568,7 @@ public:
       thermalModel.lastModelUpdate = now;
       return;
     }
-    float elapsedMin = _safeElapsed(now, (unsigned long)thermalModel.lastModelUpdate) / 60000.0f;
+    float elapsedMin = _safeElapsed(now, thermalModel.lastModelUpdate) / 60000.0f;
     if (elapsedMin < 1.0f) return;
     
     float rate = 0.0f;

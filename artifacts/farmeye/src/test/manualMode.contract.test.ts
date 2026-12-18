@@ -230,7 +230,7 @@ describe('MANUAL mode — ESP32 firmware source invariants', () => {
   });
 
   it('operator commands write relays directly (not through the guarded setters)', () => {
-    const start = appIno.lastIndexOf('void forceApplyManualRelay'); // definition, not prototype
+    const start = appIno.lastIndexOf('bool forceApplyManualRelay'); // definition, not prototype
     expect(start).toBeGreaterThan(-1);
     const body = appIno.slice(start, start + 3000);
     expect(body).toContain('digitalWrite(FAN_RELAY_PIN');

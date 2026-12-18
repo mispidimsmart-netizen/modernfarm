@@ -1,6 +1,6 @@
 /*
  * ╔═══════════════════════════════════════════════════════════════════════╗
- * ║  SMART FARM - INDUSTRIAL CONTROLLER v8.9.1-manual-absolute            ║
+ * ║  SMART FARM - INDUSTRIAL CONTROLLER v8.9.2-manual-absolute            ║
  * ║  Single Authority State Machine Architecture                          ║
  * ╠═══════════════════════════════════════════════════════════════════════╣
  * ║  DESIGN PRINCIPLES:                                                    ║
@@ -72,6 +72,7 @@
 #include <HardwareSerial.h>
 #include <time.h>
 #include <string.h>
+#define SAFETY_ENGINE_SKIP_WDT_INIT 1   // this sketch owns the one watchdog init (WDT_TIMEOUT)
 #include "esp32-safety-engine.h"
 #include "mbedtls/md.h"
 #include "mbedtls/base64.h"
@@ -149,7 +150,7 @@ inline bool intervalPassed(unsigned long now, unsigned long since, unsigned long
 }
 
 // --- Firmware ---
-const char* FIRMWARE_VERSION = "8.9.1-manual-absolute";
+const char* FIRMWARE_VERSION = "8.9.2-manual-absolute";
 
 // Production safety: never energize AC relays during boot.
 // Use a separate bench-test sketch for relay/channel verification.
@@ -219,7 +220,7 @@ bool safetyCachedFromNvs = false;            // true if current value came from 
 
 
 // --- Watchdog ---
-#define WDT_TIMEOUT          8
+#define WDT_TIMEOUT          10  // seconds — single watchdog init (was 10s in SafetyEngine::begin, then 8s in setup)
 
 // --- Timing (all millis-based, no delay) ---
 #define SENSOR_READ_INTERVAL     5000UL
@@ -300,8 +301,8 @@ bool safetyCachedFromNvs = false;            // true if current value came from 
 // If ANY sensor exceeds the danger threshold, emergency activates.
 // This prevents a cool sensor masking a hot sensor near birds.
 
-// --- Global Relay Protection ---
-// No relay change allowed within this window (prevents chattering across all channels)
+// --- Relay Protection (per relay) ---
+// A relay may not change again within this window after ITS OWN last change
 #define RELAY_PROTECTION_MS  60000UL
 
 // --- Buffers ---
@@ -572,9 +573,13 @@ bool foggerOn = false, circulationFanOn = false, ceilingFanOn = false, sprinkler
 String fanSpeed = "OFF";
 int lightBrightness = 0;
 
-// --- Global Relay Protection Timer ---
-unsigned long lastRelayChangeTime = 0;  // Timestamp of last relay state change
-bool relayProtectionActive = false;     // True if within 60s protection window
+// --- Per-Relay Protection Timers (v8.9.2) ---
+// Each relay keeps its own anti-chatter cooldown, so switching one relay
+// never holds back an unrelated one.
+unsigned long lastFanChangeTime = 0, lastHeaterChangeTime = 0, lastFoggerChangeTime = 0;
+unsigned long lastAlarmChangeTime = 0, lastCircChangeTime = 0, lastCeilingChangeTime = 0;
+unsigned long lastSprinklerChangeTime = 0;
+bool relayProtectionActive = false;     // True if a relay change is being held back by its own cooldown
 bool manualCommandPending = false;      // Bypass relay protection for manual commands
 
 // --- Manual Overrides ---
@@ -721,6 +726,7 @@ bool nvsProvisioned = false;
 String backupWifiSSID = "", backupWifiPassword = "";
 bool   wifiUserProvisioned = false;
 bool   wifiPortalActive = false;
+bool   wifiPortalUserRequested = false;   // opened on purpose (double reset) → never auto-closes on WiFi connect
 unsigned long wifiPortalStartMs = 0;
 bool   wifiTrialPending = false;
 unsigned long wifiTrialStartMs = 0;
@@ -741,7 +747,8 @@ int otaPendingSize = 0;
 unsigned long lastOTACheck = 0;
 bool otaBootPendingHealthy = false;
 unsigned long otaBootValidationStart = 0;
-#define OTA_HEALTHY_BOOT_WINDOW_MS 60000UL
+#define OTA_HEALTHY_BOOT_WINDOW_MS 60000UL    // earliest moment a new image may be confirmed
+#define OTA_HEALTHY_BOOT_MAX_MS    300000UL   // still unhealthy after this → roll back
 // This identity remains in NVS across restart/rollback. It is cleared only
 // after ota-firmware-v8 acknowledges the terminal boot report.
 String otaTerminalAssignmentId = "", otaTerminalFirmwareId = "", otaTerminalTargetVersion = "", otaTerminalError = "";
@@ -843,7 +850,7 @@ void requestCirculationFan(bool on);
 void requestCeilingFan(bool on);
 void requestSprinkler(bool on);
 void requestLight(int brightness);
-void forceApplyManualRelay(String type, bool value);
+bool forceApplyManualRelay(String type, bool value);
 
 // Automation Engine
 void automationEngineTick();
@@ -1156,27 +1163,22 @@ SystemState evaluateState() {
 // ║  SECTION 7: SENSOR MANAGER (read once, filter, provide to engine)     ║
 // ╚═══════════════════════════════════════════════════════════════════════╝
 
+// v8.9.2: one read per sensor tick, no busy-wait. A DHT22 only refreshes every
+// 2s, so repeating the read inside one tick returned the same sample and just
+// stalled the loop (and the 500ms safety arbiter). Spike rejection is done by
+// the SVL filter in sensorManagerTick().
 float readSingleDHTTemp(DHT &sensor) {
-  float sum = 0; int valid = 0;
-  for (int i = 0; i < 3; i++) {
-    esp_task_wdt_reset();
-    float t = sensor.readTemperature();
-    if (!isnan(t) && t >= TEMP_SANITY_MIN && t <= TEMP_SANITY_MAX) { sum += t; valid++; }
-    // Non-blocking short yield instead of delay
-    unsigned long w = millis(); while (millis() - w < 300) { esp_task_wdt_reset(); yield(); }
-  }
-  return valid > 0 ? sum / valid : NAN;
+  esp_task_wdt_reset();
+  float t = sensor.readTemperature();
+  if (!isnan(t) && t >= TEMP_SANITY_MIN && t <= TEMP_SANITY_MAX) return t;
+  return NAN;
 }
 
 float readSingleDHTHum(DHT &sensor) {
-  float sum = 0; int valid = 0;
-  for (int i = 0; i < 3; i++) {
-    esp_task_wdt_reset();
-    float h = sensor.readHumidity();
-    if (!isnan(h) && h >= HUMIDITY_SANITY_MIN && h <= HUMIDITY_SANITY_MAX) { sum += h; valid++; }
-    unsigned long w = millis(); while (millis() - w < 300) { esp_task_wdt_reset(); yield(); }
-  }
-  return valid > 0 ? sum / valid : NAN;
+  esp_task_wdt_reset();
+  float h = sensor.readHumidity();
+  if (!isnan(h) && h >= HUMIDITY_SANITY_MIN && h <= HUMIDITY_SANITY_MAX) return h;
+  return NAN;
 }
 
 float readTempFiltered() {
@@ -1705,14 +1707,18 @@ void loadPersistedModeState() {
 
 // Apply relay targets to hardware (called ONCE per loop iteration)
 // ╔═══════════════════════════════════════════════════════════════════════╗
-// ║  GLOBAL RELAY PROTECTION WINDOW (60s)                                  ║
-// ║  After ANY relay state change, no further relay changes are allowed    ║
-// ║  for 60 seconds. This prevents chattering across ALL channels.        ║
-// ║  Exception: EMERGENCY and SENSOR_FAIL bypass protection (life safety) ║
+// ║  PER-RELAY PROTECTION WINDOW (60s, v8.9.2)                             ║
+// ║  After a relay changes, THAT relay may not change again for 60s.       ║
+// ║  Other relays are not affected. Fogger spray and minimum-ventilation   ║
+// ║  cycles shorter than 60s may still switch OFF when their cycle ends.   ║
+// ║  Exception: EMERGENCY, SENSOR_FAIL, safety and MANUAL bypass it.       ║
 // ╚═══════════════════════════════════════════════════════════════════════╝
+static bool relayCooldownOver(unsigned long now, unsigned long lastChange, unsigned long windowMs) {
+  return lastChange == 0 || safeElapsed(now, lastChange) >= windowMs;
+}
+
 void relayManagerApply() {
   unsigned long now = millis();
-  relayProtectionActive = (lastRelayChangeTime > 0) && (safeElapsed(now, lastRelayChangeTime) < RELAY_PROTECTION_MS);
   
   // ═══════════════════════════════════════════════════════════════════
   // EMERGENCY BYPASS: DANGER, EMERGENCY, SENSOR_FAIL, and active purge
@@ -1732,13 +1738,32 @@ void relayManagerApply() {
   bool sprinklerChange = (relayTarget.sprinkler != sprinklerOn);
   bool anyChange    = fanChange || alarmChange || heaterChange || foggerChange || circChange || ceilingChange || sprinklerChange;
   
-  // If protection active and no safety bypass AND no manual intent, skip all relay changes
-  // Manual commands from user must ALWAYS be honored — protection is only for automation oscillation
-  // Also: in full manual mode (localManualOverride), bypass protection so user toggles are instant
-  if (relayProtectionActive && !safetyBypass && !manualCommandPending && !localManualOverride && anyChange) {
-    // Silently blocked — relay protection window active (automation only)
-    return;
+  // Manual commands from user must ALWAYS be honored — protection is only for
+  // automation oscillation. Full manual mode (localManualOverride) and every
+  // safety/emergency state bypass the cooldown as well.
+  bool bypassAll = safetyBypass || manualCommandPending || localManualOverride;
+
+  // A finished fogger spray or minimum-ventilation cycle may switch OFF even
+  // when the configured cycle is shorter than the 60s window.
+  unsigned long foggerOffWindow = min(RELAY_PROTECTION_MS, (unsigned long)foggerSettings.onSeconds * 1000UL);
+  unsigned long fanOffWindow = RELAY_PROTECTION_MS;
+  if (minVentActive && !minVentInCycle) {
+    fanOffWindow = min(RELAY_PROTECTION_MS, (unsigned long)minVentSettings.cycleSeconds * 1000UL);
   }
+
+  bool fanApply     = fanChange     && (bypassAll || relayCooldownOver(now, lastFanChangeTime, relayTarget.fan ? RELAY_PROTECTION_MS : fanOffWindow));
+  bool alarmApply   = alarmChange   && (bypassAll || relayCooldownOver(now, lastAlarmChangeTime, RELAY_PROTECTION_MS));
+  bool heaterApply  = heaterChange  && (bypassAll || relayCooldownOver(now, lastHeaterChangeTime, RELAY_PROTECTION_MS));
+  bool foggerApply  = foggerChange  && (bypassAll || relayCooldownOver(now, lastFoggerChangeTime, relayTarget.fogger ? RELAY_PROTECTION_MS : foggerOffWindow));
+  bool circApply    = circChange    && (bypassAll || relayCooldownOver(now, lastCircChangeTime, RELAY_PROTECTION_MS));
+  bool ceilingApply = ceilingChange && (bypassAll || relayCooldownOver(now, lastCeilingChangeTime, RELAY_PROTECTION_MS));
+  bool sprinklerApply = sprinklerChange && (bypassAll || relayCooldownOver(now, lastSprinklerChangeTime, RELAY_PROTECTION_MS));
+
+  relayProtectionActive = (fanChange && !fanApply) || (alarmChange && !alarmApply) ||
+                          (heaterChange && !heaterApply) || (foggerChange && !foggerApply) ||
+                          (circChange && !circApply) || (ceilingChange && !ceilingApply) ||
+                          (sprinklerChange && !sprinklerApply);
+
   // Clear manual command flag after processing
   if (manualCommandPending && anyChange) {
     manualCommandPending = false;
@@ -1747,67 +1772,73 @@ void relayManagerApply() {
   bool changed = false;
   
   // Fan
-  if (fanChange) {
+  if (fanApply) {
     fanOn = relayTarget.fan;
     digitalWrite(FAN_RELAY_PIN, fanOn ? LOW : HIGH);
+    lastFanChangeTime = now;
     changed = true;
   }
-  fanSpeed = relayTarget.fanSpeed;
+  // Report the requested speed only once the relay really matches the target
+  if (relayTarget.fan == fanOn) fanSpeed = relayTarget.fanSpeed;
 
   // Alarm
-  if (alarmChange) {
+  if (alarmApply) {
     alarmOn = relayTarget.alarm;
     digitalWrite(ALARM_RELAY_PIN, alarmOn ? LOW : HIGH);
+    lastAlarmChangeTime = now;
     changed = true;
   }
 
   // Heater
-  if (heaterChange) {
+  if (heaterApply) {
     heaterOn = relayTarget.heater;
     digitalWrite(HEATER_RELAY_PIN, heaterOn ? LOW : HIGH);
+    lastHeaterChangeTime = now;
     changed = true;
   }
 
   // Fogger
-  if (foggerChange) {
+  if (foggerApply) {
     foggerOn = relayTarget.fogger;
     digitalWrite(FOGGER_RELAY_PIN, foggerOn ? LOW : HIGH);
+    lastFoggerChangeTime = now;
     changed = true;
   }
 
   // Circulation Fan (IN8)
-  if (circChange) {
+  if (circApply) {
     circulationFanOn = relayTarget.circulationFan;
     digitalWrite(CIRCULATION_RELAY_PIN, circulationFanOn ? LOW : HIGH);
+    lastCircChangeTime = now;
     changed = true;
   }
 
   // Ceiling Fan (IN2) — temperature-based
-  if (ceilingChange) {
+  if (ceilingApply) {
     ceilingFanOn = relayTarget.ceilingFan;
     digitalWrite(CEILING_FAN_RELAY_PIN, ceilingFanOn ? LOW : HIGH);
+    lastCeilingChangeTime = now;
     changed = true;
   }
 
   // Sprinkler (IN7) — HSI-based
-  if (sprinklerChange) {
+  if (sprinklerApply) {
     sprinklerOn = relayTarget.sprinkler;
     digitalWrite(SPRINKLER_RELAY_PIN, sprinklerOn ? LOW : HIGH);
+    lastSprinklerChangeTime = now;
     changed = true;
   }
   
-  // Start protection window if any relay actually changed
   if (changed) {
-    lastRelayChangeTime = now;
     // ═══ FORENSIC: Log every relay state change with requested vs actual ═══
     String detail = "";
-    if (fanChange) detail += "FAN:" + String(relayTarget.fan?"REQ_ON":"REQ_OFF") + "→" + String(fanOn?"ON":"OFF") + " ";
-    if (heaterChange) detail += "HTR:" + String(relayTarget.heater?"REQ_ON":"REQ_OFF") + "→" + String(heaterOn?"ON":"OFF") + " ";
-    if (foggerChange) detail += "FOG:" + String(relayTarget.fogger?"REQ_ON":"REQ_OFF") + "→" + String(foggerOn?"ON":"OFF") + " ";
-    if (alarmChange) detail += "ALM:" + String(relayTarget.alarm?"REQ_ON":"REQ_OFF") + "→" + String(alarmOn?"ON":"OFF") + " ";
-    if (circChange) detail += "CIRC:" + String(relayTarget.circulationFan?"REQ_ON":"REQ_OFF") + "→" + String(circulationFanOn?"ON":"OFF") + " ";
-    if (ceilingChange) detail += "CEIL:" + String(relayTarget.ceilingFan?"REQ_ON":"REQ_OFF") + "→" + String(ceilingFanOn?"ON":"OFF") + " ";
-    if (sprinklerChange) detail += "SPRK:" + String(relayTarget.sprinkler?"REQ_ON":"REQ_OFF") + "→" + String(sprinklerOn?"ON":"OFF");
+    if (fanApply) detail += "FAN:" + String(relayTarget.fan?"REQ_ON":"REQ_OFF") + "→" + String(fanOn?"ON":"OFF") + " ";
+    if (heaterApply) detail += "HTR:" + String(relayTarget.heater?"REQ_ON":"REQ_OFF") + "→" + String(heaterOn?"ON":"OFF") + " ";
+    if (foggerApply) detail += "FOG:" + String(relayTarget.fogger?"REQ_ON":"REQ_OFF") + "→" + String(foggerOn?"ON":"OFF") + " ";
+    if (alarmApply) detail += "ALM:" + String(relayTarget.alarm?"REQ_ON":"REQ_OFF") + "→" + String(alarmOn?"ON":"OFF") + " ";
+    if (circApply) detail += "CIRC:" + String(relayTarget.circulationFan?"REQ_ON":"REQ_OFF") + "→" + String(circulationFanOn?"ON":"OFF") + " ";
+    if (ceilingApply) detail += "CEIL:" + String(relayTarget.ceilingFan?"REQ_ON":"REQ_OFF") + "→" + String(ceilingFanOn?"ON":"OFF") + " ";
+    if (sprinklerApply) detail += "SPRK:" + String(relayTarget.sprinkler?"REQ_ON":"REQ_OFF") + "→" + String(sprinklerOn?"ON":"OFF");
     recordForensicEntry("relay_change", detail);
   }
 
@@ -1845,7 +1876,9 @@ void updateLightingWithFade() {
   }
 }
 
-void forceApplyManualRelay(String type, bool value) {
+// Returns true when the command was applied, false when the AUTO-mode safety
+// arbiter refused it (the caller must then report the command as failed).
+bool forceApplyManualRelay(String type, bool value) {
   // MANUAL ABSOLUTE (v8.8.0+): in MANUAL mode the operator is the final
   // authority regardless of the safety-engine toggle — no safety veto at all,
   // the board only raises the siren. In AUTO the arbiter refuses commands that
@@ -1856,7 +1889,7 @@ void forceApplyManualRelay(String type, bool value) {
          currentState == STATE_SENSOR_FAIL || safetyEngine.lastResult.forceFanOn ||
          emergencySurvivalMode)) {
       Serial.println("🛑 Manual fan-OFF rejected by safety arbiter");
-      return;
+      return false;
     }
     if (type == "heater" &&
         ((value && safetyEngine.lastResult.forceHeaterOff) ||
@@ -1865,19 +1898,20 @@ void forceApplyManualRelay(String type, bool value) {
                     currentState == STATE_SENSOR_FAIL ||
                     emergencySurvivalMode)))) {
       Serial.println("🛑 Manual heater command rejected by safety arbiter");
-      return;
+      return false;
     }
     if (type == "alarm" && !value &&
         (hardFloorActive || currentState >= STATE_DANGER ||
          currentState == STATE_SENSOR_FAIL || emergencySurvivalMode)) {
       Serial.println("🛑 Manual alarm-OFF rejected by hard floor");
-      return;
+      return false;
     }
   }
   if (type == "fan" || type == "exhaust_fan") {
     relayTarget.fan = value; relayTarget.fanSpeed = value ? "HIGH" : "OFF";
     fanOn = value; fanSpeed = relayTarget.fanSpeed;
     digitalWrite(FAN_RELAY_PIN, value ? LOW : HIGH);
+    lastFanChangeTime = millis();
   } else if (type == "light") {
     relayTarget.light = value;
     targetBrightness = value ? 100 : 0;
@@ -1887,24 +1921,30 @@ void forceApplyManualRelay(String type, bool value) {
   } else if (type == "heater") {
     relayTarget.heater = value; heaterOn = value;
     digitalWrite(HEATER_RELAY_PIN, value ? LOW : HIGH);
+    lastHeaterChangeTime = millis();
   } else if (type == "fogger") {
     relayTarget.fogger = value; foggerOn = value;
     digitalWrite(FOGGER_RELAY_PIN, value ? LOW : HIGH);
+    lastFoggerChangeTime = millis();
   } else if (type == "alarm") {
     relayTarget.alarm = value; alarmOn = value;
     digitalWrite(ALARM_RELAY_PIN, value ? LOW : HIGH);
+    lastAlarmChangeTime = millis();
   } else if (type == "circulation_fan") {
     relayTarget.circulationFan = value; circulationFanOn = value;
     digitalWrite(CIRCULATION_RELAY_PIN, value ? LOW : HIGH);
+    lastCircChangeTime = millis();
   } else if (type == "ceiling_fan") {
     relayTarget.ceilingFan = value; ceilingFanOn = value;
     digitalWrite(CEILING_FAN_RELAY_PIN, value ? LOW : HIGH);
+    lastCeilingChangeTime = millis();
   } else if (type == "sprinkler") {
     relayTarget.sprinkler = value; sprinklerOn = value;
     digitalWrite(SPRINKLER_RELAY_PIN, value ? LOW : HIGH);
+    lastSprinklerChangeTime = millis();
   }
-  lastRelayChangeTime = millis();
   manualCommandPending = false;
+  return true;
 }
 
 // ╔═══════════════════════════════════════════════════════════════════════╗
@@ -3237,14 +3277,67 @@ static void attachSignature(HTTPClient& http, const String& body) {
   http.addHeader("X-Secret-Version", String(activeSecretVersion));
 }
 
+// ─── Shared cloud transport (v8.9.2) ─────────────────────────────────────
+// /sync, /commands and /commands-ack share ONE TLS client and ONE HTTP client,
+// so the connection stays open between calls instead of paying a fresh TLS
+// handshake (1-2s of blocked loop) every few seconds.
+// TLS handling: setInsecure() — the server certificate is NOT pinned. This is
+// the same trust level as the previous http.begin(url) calls; request
+// authenticity comes from the device token + HMAC signature. Connect,
+// handshake and response time are bounded so one call stays under WDT_TIMEOUT.
+WiFiClientSecure cloudTls;
+HTTPClient cloudHttp;
+bool cloudTlsReady = false;
+#define CLOUD_CONNECT_TIMEOUT_MS   2500
+#define CLOUD_TLS_HANDSHAKE_SEC    3
+#define CLOUD_RESPONSE_TIMEOUT_MS  4000
+
+bool cloudHttpBegin(const String &url, uint16_t responseTimeoutMs) {
+  if (!cloudTlsReady) {
+    cloudTls.setInsecure();
+    cloudTls.setHandshakeTimeout(CLOUD_TLS_HANDSHAKE_SEC);
+    cloudTlsReady = true;
+  }
+  cloudHttp.setReuse(true);
+  bool ok = cloudHttp.begin(cloudTls, url);
+  cloudHttp.setConnectTimeout(CLOUD_CONNECT_TIMEOUT_MS);
+  cloudHttp.setTimeout(responseTimeoutMs);
+  return ok;
+}
+
+// Drop the kept-alive connection (WiFi lost, or heap needed for OTA).
+void cloudHttpClose() {
+  cloudHttp.end();
+  cloudTls.stop();
+}
+
+// Report one command result to the cloud. success=false is terminal there.
+void sendCommandAck(const String &id, const String &lease, bool success, const char* error) {
+  if (id.length() == 0) return;
+  String ackUrl = String(API_URL) + "/commands-ack";
+  cloudHttpBegin(ackUrl, 3000);
+  cloudHttp.addHeader("Content-Type", "application/json");
+  cloudHttp.addHeader("x-device-token", activeDeviceToken.c_str());
+  StaticJsonDocument<384> adoc;
+  adoc["command_ids"][0] = id;
+  adoc["acks"][0]["command_id"] = id;
+  if (lease.length() > 0) adoc["acks"][0]["lease_token"] = lease;
+  adoc["acks"][0]["success"] = success;
+  if (!success && error != nullptr && error[0] != '\0') adoc["acks"][0]["error"] = error;
+  String ap; serializeJson(adoc, ap);
+  attachSignature(cloudHttp, ap);
+  cloudHttp.POST(ap);
+  cloudHttp.end();
+  esp_task_wdt_reset();
+}
+
 void syncWithCloud() {
   if (!wifiConnected) return;
-  HTTPClient http;
+  HTTPClient &http = cloudHttp;
   String url = String(API_URL) + "/sync";
-  http.begin(url);
+  cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("x-device-token", activeDeviceToken.c_str());
-  http.setTimeout(5000);
   esp_task_wdt_reset();
 
   DynamicJsonDocument doc(3072);
@@ -3951,7 +4044,9 @@ void fetchConfig() {
 
   if (doc.containsKey("temperature_min")) rules.tempMin = doc["temperature_min"];
   if (doc.containsKey("temperature_max")) rules.tempMax = doc["temperature_max"];
-  if (doc.containsKey("ammonia_max")) rules.ammoniaAlarm = doc["ammonia_max"];
+  // ammonia_max is the fan threshold (same meaning as in /sync). The alarm
+  // threshold only changes when the cloud sends an explicit ammoniaAlarm key.
+  if (doc.containsKey("ammonia_max")) rules.ammoniaFan = doc["ammonia_max"];
   if (doc.containsKey("hsi_mild_threshold")) rules.hsiFanLow = doc["hsi_mild_threshold"];
   if (doc.containsKey("hsi_moderate_threshold")) rules.hsiFanHigh = doc["hsi_moderate_threshold"];
   if (doc.containsKey("hsi_severe_threshold")) rules.hsiEmergency = doc["hsi_severe_threshold"];
@@ -3975,17 +4070,17 @@ void fetchConfig() {
 
 void checkCommands() {
   if (!wifiConnected || emergencySurvivalMode) return;
-  HTTPClient http;
+  HTTPClient &http = cloudHttp;
   String url = String(API_URL) + "/commands";
-  http.begin(url);
+  cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
   http.addHeader("x-device-token", activeDeviceToken.c_str());
-  http.setTimeout(5000);
   esp_task_wdt_reset();
   attachSignature(http, "");
   int code = http.GET();
   esp_task_wdt_reset();
   if (code == 200) {
     String resp = http.getString();
+    http.end();   // response fully read — the shared client is free for the ACKs below
     DynamicJsonDocument doc(4096);  // payload (e.g. set_wifi) needs extra room
     if (deserializeJson(doc, resp) == DeserializationError::Ok && doc.containsKey("commands")) {
       JsonArray cmds = doc["commands"];
@@ -4000,90 +4095,77 @@ void checkCommands() {
         // Phase 3: idempotency — if already applied, skip execution but still ACK
         if (cri.length() > 0 && isCommandAlreadyApplied(cri)) {
           Serial.printf("⏭️  [IDEMPOTENT] Skip already-applied cmd %s\n", cri.c_str());
-          if (id.length() > 0) {
-            HTTPClient ack;
-            String ackUrl = String(API_URL) + "/commands-ack";
-            ack.begin(ackUrl);
-            ack.addHeader("Content-Type", "application/json");
-            ack.addHeader("x-device-token", activeDeviceToken.c_str());
-            ack.setTimeout(3000);
-            StaticJsonDocument<320> adoc;
-            adoc["command_ids"][0] = id;
-            adoc["acks"][0]["command_id"] = id;
-            if (lease.length() > 0) adoc["acks"][0]["lease_token"] = lease;
-            adoc["acks"][0]["success"] = true;
-            String ap; serializeJson(adoc, ap);
-            attachSignature(ack, ap);
-            ack.POST(ap); ack.end();
-          }
+          sendCommandAck(id, lease, true, "");
           continue;
         }
 
         // ═══ All manual commands set bypass flag ═══
         manualCommandPending = true;
+        // v8.9.2: a relay command counts as applied (per-device override flag
+        // + ACK success) only AFTER forceApplyManualRelay() accepted it. If the
+        // AUTO-mode safety arbiter refuses it, no override is set and the cloud
+        // receives success=false with the reason.
+        bool cmdApplied = true;
 
         if (type == "exhaust_fan" || type == "fan") {
-          fanManualOverride = true; fanManualTime = millis();
-          requestFan(value, value ? "HIGH" : "OFF");
-          forceApplyManualRelay("fan", value);
-          Serial.println(value ? "🌀 Fan relay ON (manual immediate)" : "⏹️ Fan relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("fan", value);
+          if (cmdApplied) {
+            fanManualOverride = true; fanManualTime = millis();
+            Serial.println(value ? "🌀 Fan relay ON (manual immediate)" : "⏹️ Fan relay OFF (manual immediate)");
+          }
         } else if (type == "heater") {
-          heaterManualOverride = true; heaterManualTime = millis();
-          requestHeater(value);
-          forceApplyManualRelay("heater", value);
-          Serial.println(value ? "🔥 Heater relay ON (manual immediate)" : "❄️ Heater relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("heater", value);
+          if (cmdApplied) {
+            heaterManualOverride = true; heaterManualTime = millis();
+            Serial.println(value ? "🔥 Heater relay ON (manual immediate)" : "❄️ Heater relay OFF (manual immediate)");
+          }
         } else if (type == "light") {
-          lightSchedule.manualOverride = true;
-          lightManualOverrideTime = millis();
-          fadeInProgress = false;
-          forceApplyManualRelay("light", value);
-          Serial.println(lightOn ? "💡 Light relay ON (manual immediate)" : "🌑 Light relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("light", value);
+          if (cmdApplied) {
+            lightSchedule.manualOverride = true;
+            lightManualOverrideTime = millis();
+            fadeInProgress = false;
+            Serial.println(lightOn ? "💡 Light relay ON (manual immediate)" : "🌑 Light relay OFF (manual immediate)");
+          }
         } else if (type == "alarm") {
-          requestAlarm(value);
-          forceApplyManualRelay("alarm", value);
-          Serial.println(value ? "🚨 Alarm relay ON (manual immediate)" : "🔕 Alarm relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("alarm", value);
+          if (cmdApplied) {
+            Serial.println(value ? "🚨 Alarm relay ON (manual immediate)" : "🔕 Alarm relay OFF (manual immediate)");
+          }
         } else if (type == "fogger") {
-          foggerManualOverride = true; foggerManualTime = millis();
-          requestFogger(value);
-          forceApplyManualRelay("fogger", value);
-          Serial.println(value ? "💧 Fogger relay ON (manual immediate)" : "⏹️ Fogger relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("fogger", value);
+          if (cmdApplied) {
+            foggerManualOverride = true; foggerManualTime = millis();
+            Serial.println(value ? "💧 Fogger relay ON (manual immediate)" : "⏹️ Fogger relay OFF (manual immediate)");
+          }
         } else if (type == "circulation_fan") {
-          circulationFanManualOverride = true; circulationFanManualTime = millis();
-          requestCirculationFan(value);
-          forceApplyManualRelay("circulation_fan", value);
-          Serial.println(value ? "🔄 Circulation Fan relay ON (manual immediate)" : "⏹️ Circulation Fan relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("circulation_fan", value);
+          if (cmdApplied) {
+            circulationFanManualOverride = true; circulationFanManualTime = millis();
+            Serial.println(value ? "🔄 Circulation Fan relay ON (manual immediate)" : "⏹️ Circulation Fan relay OFF (manual immediate)");
+          }
         } else if (type == "ceiling_fan") {
-          ceilingFanManualOverride = true; ceilingFanManualTime = millis();
-          requestCeilingFan(value);
-          forceApplyManualRelay("ceiling_fan", value);
-          Serial.println(value ? "🌬️ Ceiling Fan relay ON (manual immediate)" : "⏹️ Ceiling Fan relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("ceiling_fan", value);
+          if (cmdApplied) {
+            ceilingFanManualOverride = true; ceilingFanManualTime = millis();
+            Serial.println(value ? "🌬️ Ceiling Fan relay ON (manual immediate)" : "⏹️ Ceiling Fan relay OFF (manual immediate)");
+          }
         } else if (type == "sprinkler") {
-          sprinklerManualOverride = true; sprinklerManualTime = millis();
-          requestSprinkler(value);
-          forceApplyManualRelay("sprinkler", value);
-          Serial.println(value ? "🚿 Sprinkler relay ON (manual immediate)" : "⏹️ Sprinkler relay OFF (manual immediate)");
+          cmdApplied = forceApplyManualRelay("sprinkler", value);
+          if (cmdApplied) {
+            sprinklerManualOverride = true; sprinklerManualTime = millis();
+            Serial.println(value ? "🚿 Sprinkler relay ON (manual immediate)" : "⏹️ Sprinkler relay OFF (manual immediate)");
+          }
         } else if (type == "restart" || type == "reboot") {
           // Admin remote restart — ACK first, then reboot after a short delay
           // so the ACK HTTP call below has time to complete.
           manualCommandPending = false;
           Serial.println("🔄 REMOTE RESTART command received — will reboot in ~2s");
           if (id.length() > 0) {
-            HTTPClient ack;
-            String ackUrl = String(API_URL) + "/commands-ack";
-            ack.begin(ackUrl);
-            ack.addHeader("Content-Type", "application/json");
-            ack.addHeader("x-device-token", activeDeviceToken.c_str());
-            ack.setTimeout(3000);
-            StaticJsonDocument<320> adoc;
-            adoc["command_ids"][0] = id;
-            adoc["acks"][0]["command_id"] = id;
-            if (lease.length() > 0) adoc["acks"][0]["lease_token"] = lease;
-            adoc["acks"][0]["success"] = true;
-            String ap; serializeJson(adoc, ap);
-            attachSignature(ack, ap);
-            ack.POST(ap); ack.end();
+            sendCommandAck(id, lease, true, "");
             if (cri.length() > 0) recordAppliedCommand(cri);
           }
+          cloudHttpClose();
           // Non-blocking wait so watchdog stays happy
           { unsigned long w = millis(); while (millis() - w < 1500) { esp_task_wdt_reset(); yield(); } }
           ESP.restart();
@@ -4119,46 +4201,23 @@ void checkCommands() {
             Serial.println("⚠️ set_wifi received without SSID — ignored");
           } else {
             if (id.length() > 0) {
-              HTTPClient ack;
-              String ackUrl = String(API_URL) + "/commands-ack";
-              ack.begin(ackUrl);
-              ack.addHeader("Content-Type", "application/json");
-              ack.addHeader("x-device-token", activeDeviceToken.c_str());
-              ack.setTimeout(3000);
-              StaticJsonDocument<320> adoc;
-              adoc["command_ids"][0] = id;
-              adoc["acks"][0]["command_id"] = id;
-              if (lease.length() > 0) adoc["acks"][0]["lease_token"] = lease;
-              adoc["acks"][0]["success"] = true;
-              String ap; serializeJson(adoc, ap);
-              attachSignature(ack, ap);
-              ack.POST(ap); ack.end();
+              sendCommandAck(id, lease, true, "");
               if (cri.length() > 0) recordAppliedCommand(cri);
             }
+            cloudHttpClose();   // the link is about to change
             applyNewWifiCredentials(newSsid, newPass, "cloud_command");
             continue;
           }
         } else {
           manualCommandPending = false; // Unknown command type
         }
+        if (!cmdApplied) {
+          manualCommandPending = false;
+          Serial.printf("🛑 Command %s rejected by safety arbiter → ACK success=false\n", type.c_str());
+        }
         // Acknowledge
         if (id.length() > 0) {
-          HTTPClient ack;
-          String ackUrl = String(API_URL) + "/commands-ack";
-          ack.begin(ackUrl);
-          ack.addHeader("Content-Type", "application/json");
-          ack.addHeader("x-device-token", activeDeviceToken.c_str());
-          ack.setTimeout(3000);
-          StaticJsonDocument<320> adoc;
-          adoc["command_ids"][0] = id;
-          adoc["acks"][0]["command_id"] = id;
-          if (lease.length() > 0) adoc["acks"][0]["lease_token"] = lease;
-          adoc["acks"][0]["success"] = true;
-          String ap; serializeJson(adoc, ap);
-          attachSignature(ack, ap);
-          ack.POST(ap);
-          ack.end();
-          esp_task_wdt_reset();
+          sendCommandAck(id, lease, cmdApplied, cmdApplied ? "" : "safety_arbiter_rejected");
           // Phase 3: record applied command for idempotency
           recordAppliedCommand(cri);
         }
@@ -4420,6 +4479,25 @@ static String wifiPortalApSsid() {
   return String(buf);
 }
 
+// Escape text that came from outside (nearby network names, form input)
+// before it is placed into the setup page.
+static String htmlEscape(const String& in) {
+  String out;
+  out.reserve(in.length() + 16);
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    if (c == '&') out += F("&amp;");
+    else if (c == '<') out += F("&lt;");
+    else if (c == '>') out += F("&gt;");
+    else if (c == '"') out += F("&quot;");
+    else if (c == '\'') out += F("&#39;");
+    else out += c;
+  }
+  return out;
+}
+
+// `message` is firmware-authored markup; callers must htmlEscape() any
+// user/network supplied value they put inside it.
 static String wifiPortalPage(const String& message) {
   String html = F("<!DOCTYPE html><html lang='bn'><head><meta charset='utf-8'>"
                   "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -4440,7 +4518,7 @@ static String wifiPortalPage(const String& message) {
   int n = WiFi.scanComplete();
   if (n < 0) { WiFi.scanNetworks(true); n = 0; }
   for (int i = 0; i < n && i < 15; i++) {
-    html += "<option value='" + WiFi.SSID(i) + "'>";
+    html += "<option value='" + htmlEscape(WiFi.SSID(i)) + "'>";
   }
   html += F("</datalist><label>পাসওয়ার্ড</label>"
             "<input name='pass' type='text' maxlength='63' placeholder='খোলা নেটওয়ার্ক হলে ফাঁকা রাখুন'>"
@@ -4454,6 +4532,7 @@ static String wifiPortalPage(const String& message) {
 void startWifiPortal(const char* reason) {
   if (wifiPortalActive) return;
   wifiPortalActive = true;
+  wifiPortalUserRequested = (strcmp(reason, "double_reset") == 0);
   wifiPortalStartMs = millis();
   WiFi.mode(WIFI_AP_STA);
   String ap = wifiPortalApSsid();
@@ -4473,7 +4552,7 @@ void startWifiPortal(const char* reason) {
       return;
     }
     wifiPortalServer->send(200, "text/html; charset=utf-8",
-      wifiPortalPage("সেভ হয়েছে — কন্ট্রোলার এখন <b>" + ssid + "</b> এ যুক্ত হচ্ছে।"));
+      wifiPortalPage("সেভ হয়েছে — কন্ট্রোলার এখন <b>" + htmlEscape(ssid) + "</b> এ যুক্ত হচ্ছে।"));
     applyNewWifiCredentials(ssid, pass, "setup_portal");
   });
   wifiPortalServer->onNotFound([]() {
@@ -4490,13 +4569,17 @@ void stopWifiPortal(const char* reason) {
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   wifiPortalActive = false;
+  wifiPortalUserRequested = false;
   Serial.printf("🛠️ WiFi setup hotspot closed (%s)\n", reason);
 }
 
 void wifiPortalTick() {
   if (!wifiPortalActive) return;
   wifiPortalServer->handleClient();
-  if (wifiConnected && (millis() - wifiPortalStartMs > 30000UL)) {
+  // A hotspot the operator opened on purpose (double reset) stays open until
+  // new WiFi is saved or the 15-minute timeout — the old WiFi still being
+  // connected is exactly why they opened it.
+  if (!wifiPortalUserRequested && wifiConnected && (millis() - wifiPortalStartMs > 30000UL)) {
     stopWifiPortal("wifi_connected");
     return;
   }
@@ -4786,16 +4869,26 @@ void validateBootPartition() {
 }
 
 void markHealthyBootIfReady() {
-  if (!otaBootPendingHealthy ||
-      safeElapsed(millis(), otaBootValidationStart) < OTA_HEALTHY_BOOT_WINDOW_MS) return;
-  bool healthy = currentState != STATE_EMERGENCY &&
-                 currentState != STATE_SENSOR_FAIL &&
-                 !sensorErrorMode && !failsafeMode &&
-                 lastValidSensor != 0 &&
-                 safeElapsed(millis(), lastValidSensor) < SVL_LAST_GOOD_EXPIRE_MS &&
-                 !svlTemp.isOffline && !svlHumidity.isOffline &&
-                 ESP.getFreeHeap() >= 20000;
+  if (!otaBootPendingHealthy) return;
+  unsigned long bootElapsed = safeElapsed(millis(), otaBootValidationStart);
+  if (bootElapsed < OTA_HEALTHY_BOOT_WINDOW_MS) return;
+  bool localHealthy = currentState != STATE_EMERGENCY &&
+                      currentState != STATE_SENSOR_FAIL &&
+                      !sensorErrorMode &&
+                      lastValidSensor != 0 &&
+                      safeElapsed(millis(), lastValidSensor) < SVL_LAST_GOOD_EXPIRE_MS &&
+                      !svlTemp.isOffline && !svlHumidity.isOffline &&
+                      ESP.getFreeHeap() >= 20000;
+  // v8.9.2: after a boot-time WiFi retry, failsafeMode needs 3 clean /sync
+  // cycles (~90s) to clear — longer than the 60s window. A reachable cloud
+  // (WiFi up + at least one successful sync) is proof enough of a healthy link.
+  bool linkHealthy = !failsafeMode ||
+                     (wifiConnected && cloudConnected && consecutiveSuccessfulSyncs >= 1);
+  bool healthy = localHealthy && linkHealthy;
   if (!healthy) {
+    // Normal recovery can take longer than the minimum window: keep waiting,
+    // and roll back only if the image is still unhealthy at the hard deadline.
+    if (bootElapsed < OTA_HEALTHY_BOOT_MAX_MS) return;
     Serial.println("❌ OTA healthy-boot gate failed — rolling back");
     otaStatus = "rollback";
     otaBootPendingHealthy = false;
@@ -4814,7 +4907,7 @@ void markHealthyBootIfReady() {
     Serial.println("⚠️ OTA: healthy gate passed but terminal state NVS write failed");
   }
   Serial.printf("✅ Firmware v%s healthy for %lus; rollback cancelled\n",
-    FIRMWARE_VERSION, OTA_HEALTHY_BOOT_WINDOW_MS / 1000UL);
+    FIRMWARE_VERSION, bootElapsed / 1000UL);
 }
 
 void checkOTAUpdate() {
@@ -4918,6 +5011,7 @@ void checkOTAUpdate() {
 }
 
 void performOTAUpdate() {
+  cloudHttpClose();   // free the kept-alive TLS session's heap for the download
   Serial.println("╔═══════════════════════════════════════════════════════════╗");
   Serial.println("║  OTA: INDUSTRIAL SAFE UPDATE STARTING                     ║");
   Serial.println("╚═══════════════════════════════════════════════════════════╝");
@@ -5157,27 +5251,26 @@ void offlineBufferStore() {
   };
   offlineBufHead = (offlineBufHead + 1) % OFFLINE_BUFFER_SIZE;
   if (offlineBufCount < OFFLINE_BUFFER_SIZE) offlineBufCount++;
-  
-  // NVS persistence: save buffer index every 10 entries to survive reboot
-  if (offlineBufCount % 10 == 0) {
-    preferences.begin("offline_buf", false);
-    preferences.putUInt("count", offlineBufCount);
-    preferences.putUInt("head", offlineBufHead);
-    preferences.end();
-  }
+  // v8.9.2: count/head are no longer written to NVS. The records themselves
+  // live only in RAM, so a saved count would describe data that no longer
+  // exists after a reboot.
 }
 
 void offlineBufferRestore() {
-  // Restore buffer metadata from NVS after reboot
-  preferences.begin("offline_buf", true);
-  uint32_t savedCount = preferences.getUInt("count", 0);
-  uint32_t savedHead = preferences.getUInt("head", 0);
-  preferences.end();
-  if (savedCount > 0 && savedCount <= OFFLINE_BUFFER_SIZE) {
-    offlineBufCount = savedCount;
-    offlineBufHead = savedHead % OFFLINE_BUFFER_SIZE;
-    Serial.printf("[OFFLINE] Restored buffer: %u entries from NVS\n", savedCount);
+  // v8.9.2: offlineBuffer[] is RAM-only, so nothing survives a reboot. Older
+  // firmware saved count/head to NVS and "restored" them here, which made the
+  // next flush upload zeroed records with broken timestamps to /sensor-batch.
+  // Always start empty and wipe any stale metadata left by older firmware.
+  preferences.begin("offline_buf", false);
+  uint32_t staleCount = preferences.getUInt("count", 0);
+  if (staleCount > 0 || preferences.getUInt("head", 0) > 0) {
+    preferences.putUInt("count", 0);
+    preferences.putUInt("head", 0);
+    Serial.printf("[OFFLINE] Discarded %u unsaved buffer entries from before reboot\n", staleCount);
   }
+  preferences.end();
+  offlineBufCount = 0;
+  offlineBufHead = 0;
 }
 
 void offlineBufferSync() {
@@ -5413,6 +5506,9 @@ void setup() {
   }
 
   // --- Safety Engine Init (must have GPIO pins for direct relay control) ---
+  // --- Watchdog: configured exactly once, before the safety engine starts ---
+  esp_task_wdt_init(WDT_TIMEOUT, true);
+  esp_task_wdt_add(NULL);
   safetyEngine.begin(FAN_RELAY_PIN, HEATER_RELAY_PIN, ALARM_RELAY_PIN);
 
   // --- Relay boot self-test disabled in production ---
@@ -5536,10 +5632,6 @@ void setup() {
   // --- On-board TFT display (optional, read-only) ---
   displayInit();
 
-
-  // --- Watchdog ---
-  esp_task_wdt_init(WDT_TIMEOUT, true);
-  esp_task_wdt_add(NULL);
 
   // --- Initial relay apply ---
   relayManagerApply();
@@ -6090,6 +6182,7 @@ void loop() {
     if (wifiConnected) {
       // Fresh drop → retry quickly, then back off progressively
       Serial.println("📴 WiFi link lost → fast reconnect scheduled");
+      cloudHttpClose();   // the kept-alive cloud connection died with the link
       wifiBackoffMs = WIFI_BACKOFF_MIN_MS;
       wifiFailStreak = 0;
       wifiDownSince = now;

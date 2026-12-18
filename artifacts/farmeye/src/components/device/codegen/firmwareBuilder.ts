@@ -25,6 +25,14 @@ export interface BuildOptions {
 
 
 /**
+ * Make a user-supplied value safe inside a C++ "string literal": a raw `\` or
+ * `"` would otherwise end the literal early and break the Arduino build.
+ */
+export function escapeCppString(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/**
  * Inject the per-device HMAC secret so the board can sign every cloud request.
  * Without it the firmware runs unsigned (legacy) and the cloud can only trust
  * the device token.
@@ -84,27 +92,27 @@ export function buildV8Firmware(template: string, o: BuildOptions): string {
   if (o.firmwareMode === 'hardcoded') {
     code = code.replace(
       /const\s+char\*\s+WIFI_SSID\s*=\s*"YOUR_WIFI_SSID"\s*;/,
-      `const char* WIFI_SSID     = "${o.ssid.trim()}";`,
+      () => `const char* WIFI_SSID     = "${escapeCppString(o.ssid.trim())}";`,
     );
     code = code.replace(
       /const\s+char\*\s+WIFI_PASSWORD\s*=\s*"YOUR_WIFI_PASSWORD"\s*;/,
-      `const char* WIFI_PASSWORD  = "${o.password}";`,
+      () => `const char* WIFI_PASSWORD  = "${escapeCppString(o.password)}";`,
     );
     code = code.replace(
       /const\s+char\*\s+DEVICE_TOKEN\s*=\s*"YOUR_DEVICE_TOKEN"\s*;/,
-      `const char* DEVICE_TOKEN   = "${o.deviceToken.trim()}";  // Auto-configured`,
+      () => `const char* DEVICE_TOKEN   = "${escapeCppString(o.deviceToken.trim())}";  // Auto-configured`,
     );
     code = code.replace(
       /const\s+char\*\s+SHED_ID\s*=\s*"YOUR_SHED_ID"\s*;/,
-      `const char* SHED_ID        = "${o.shedId.trim() || 'default_shed'}";`,
+      () => `const char* SHED_ID        = "${escapeCppString(o.shedId.trim() || 'default_shed')}";`,
     );
     code = code.replace(
       /const\s+char\*\s+SHED_NAME\s*=\s*"[^"]*"\s*;/,
-      `const char* SHED_NAME      = "${o.shedName.trim() || 'Shed A'}";`,
+      () => `const char* SHED_NAME      = "${escapeCppString(o.shedName.trim() || 'Shed A')}";`,
     );
     code = code.replace(
       /const\s+char\*\s+FARM_ID\s*=\s*"YOUR_FARM_ID"\s*;/,
-      `const char* FARM_ID        = "${o.farmId.trim() || 'default_farm'}";  // Auto-configured`,
+      () => `const char* FARM_ID        = "${escapeCppString(o.farmId.trim() || 'default_farm')}";  // Auto-configured`,
     );
     // USE_HARDCODED_TOKEN stays true (template default)
   } else {
