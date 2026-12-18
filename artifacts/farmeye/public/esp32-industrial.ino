@@ -163,7 +163,7 @@ const char* FIRMWARE_VERSION = "8.9.2-manual-absolute";
 // ALWAYS-ON HARD FLOOR (cannot be disabled): T > HARD_FLOOR_TEMP_C
 //   → Fan HIGH + Alarm ON. This is firmware self-protection for livestock.
 // ═══════════════════════════════════════════════════════════════════════
-bool safetyEngineEnabled = true;            // soft automation toggle; hard arbiter is always ON
+bool safetyEngineEnabled = true;            // AUTO OFF: only 42°C fan + alarm remains
 #define HARD_FLOOR_TEMP_C   42.0f           // never disabled — protects livestock
 #define HARD_FLOOR_HYST_C    2.0f           // turn off fan only after dropping 2°C below floor
 #define LEGACY_HMAC_COMPATIBILITY_GATE true // v8 secret_version=0 devices remain online during rollout
@@ -1380,6 +1380,7 @@ float svlGetMedian(SVLChannel &ch) {
 // Spike rejection: reject only sudden upward impulses.
 // Downward changes and slow ramps are accepted so sensors can recover from a stale median.
 bool svlIsSpikeRejected(SVLChannel &ch, float raw) {
+  if (!safetyEngineEnabled) return false;
   if (ch.sampleCount < 2) return false;
   float currentMedian = svlGetMedian(ch);
   if (currentMedian <= 0) return false;
@@ -1529,17 +1530,19 @@ void sensorManagerTick() {
   float rawH = readHumidityFiltered();
   
   // Step 2: Rolling average (smoothing, handles NAN gracefully)
-  float tRoll = addToTempRolling(rawT);
-  float hRoll = addToHumRolling(rawH);
+  bool fullSensorSafety = safetyEngineEnabled || manualAbsolute();
+  float tRoll = fullSensorSafety ? addToTempRolling(rawT) : rawT;
+  float hRoll = fullSensorSafety ? addToHumRolling(rawH) : rawH;
   rollingIndex = (rollingIndex + 1) % SENSOR_ROLLING_SIZE;
 
   // Step 3: SVL validation (median filter + spike rejection)
   // Returns lastStableValue if reading is invalid or spike-rejected
-  float tValidated = svlProcessReading(svlTemp, tRoll);
-  float hValidated = svlProcessReading(svlHumidity, hRoll);
+  float tValidated = fullSensorSafety ? svlProcessReading(svlTemp, tRoll) : rawT;
+  float hValidated = fullSensorSafety ? svlProcessReading(svlHumidity, hRoll) : rawH;
 
   // Step 4: Only validated values reach global state (automation inputs)
-  if (!svlTemp.isOffline && !svlHumidity.isOffline) {
+  if (!fullSensorSafety || (!svlTemp.isOffline && !svlHumidity.isOffline)) {
+    if (!fullSensorSafety) sensorErrorMode = isnan(rawT) || isnan(rawH);
     temperature = tValidated + farmConfig.tempOffset;  // SVL-validated only
     humidity = hValidated;                              // SVL-validated only
     lastValidSensor = millis();
@@ -1555,16 +1558,16 @@ void sensorManagerTick() {
     float ammMapped = map((int)ammoniaRaw, 0, 4095, 0, 100);
     float ammOffset = ammMapped + farmConfig.nh3Offset;
     if (ammOffset < 0) ammOffset = 0;
-    float ammAvg = calculateGasMovingAvg(ammOffset);
-    ammonia = svlProcessReading(svlAmmonia, ammAvg);  // SVL-validated only
+    float ammAvg = fullSensorSafety ? calculateGasMovingAvg(ammOffset) : ammOffset;
+    ammonia = fullSensorSafety ? svlProcessReading(svlAmmonia, ammAvg) : ammAvg;  // SVL-validated only
 
     // Step 6: NH3 45-second confirmation before state escalation
     svlCheckAmmoniaThreshold(ammonia, rules.ammoniaFan);
   }
 
   
-  // Step 7: Check all channels for 90s timeout
-  svlCheckSensorOffline();
+  // Step 7: OFF still reports readings, but sensor loss does not drive relays.
+  if (fullSensorSafety) svlCheckSensorOffline();
 
   if (waterPulseCount > 0) { lastWaterPulse = millis(); waterPulseCount = 0; waterFailureMode = false; }
   else if (millis() - lastWaterPulse > WATER_TIMEOUT) waterFailureMode = true;
@@ -1724,9 +1727,9 @@ void relayManagerApply() {
   // EMERGENCY BYPASS: DANGER, EMERGENCY, SENSOR_FAIL, and active purge
   // bypass ALL relay protection timers. Life safety > hardware longevity.
   // ═══════════════════════════════════════════════════════════════════
-  bool safetyBypass = (currentState >= STATE_DANGER || currentState == STATE_SENSOR_FAIL || 
-                       purgeActive || emergencySurvivalMode ||
-                       safetyEngine.isSafetyActive());
+  bool safetyBypass = hardFloorActive || safetyEngine.isSafetyActive() ||
+    (safetyEngineEnabled && (currentState >= STATE_DANGER || currentState == STATE_SENSOR_FAIL ||
+                            purgeActive || emergencySurvivalMode));
   
   // Check if ANY relay target differs from current state
   bool fanChange    = (relayTarget.fan != fanOn);
@@ -1885,24 +1888,23 @@ bool forceApplyManualRelay(String type, bool value) {
   // would defeat an active hard safety output.
   if (!manualAbsolute()) {
     if ((type == "fan" || type == "exhaust_fan") && !value &&
-        (hardFloorActive || currentState >= STATE_DANGER ||
-         currentState == STATE_SENSOR_FAIL || safetyEngine.lastResult.forceFanOn ||
-         emergencySurvivalMode)) {
+        (hardFloorActive || safetyEngine.lastResult.forceFanOn ||
+         (safetyEngineEnabled && (currentState >= STATE_DANGER ||
+          currentState == STATE_SENSOR_FAIL || emergencySurvivalMode)))) {
       Serial.println("🛑 Manual fan-OFF rejected by safety arbiter");
       return false;
     }
     if (type == "heater" &&
         ((value && safetyEngine.lastResult.forceHeaterOff) ||
          (!value && safetyEngine.lastResult.forceHeaterOn) ||
-         (value && (currentState >= STATE_DANGER ||
-                    currentState == STATE_SENSOR_FAIL ||
-                    emergencySurvivalMode)))) {
+         (value && safetyEngineEnabled && (currentState >= STATE_DANGER ||
+                    currentState == STATE_SENSOR_FAIL || emergencySurvivalMode)))) {
       Serial.println("🛑 Manual heater command rejected by safety arbiter");
       return false;
     }
     if (type == "alarm" && !value &&
-        (hardFloorActive || currentState >= STATE_DANGER ||
-         currentState == STATE_SENSOR_FAIL || emergencySurvivalMode)) {
+        (hardFloorActive || (safetyEngineEnabled && (currentState >= STATE_DANGER ||
+         currentState == STATE_SENSOR_FAIL || emergencySurvivalMode)))) {
       Serial.println("🛑 Manual alarm-OFF rejected by hard floor");
       return false;
     }
@@ -2102,7 +2104,7 @@ void loadBroilerRules() {
 // ╚═══════════════════════════════════════════════════════════════════════╝
 
 void automationEngineTick() {
-  if (stabilizingMode) return;
+  if (stabilizingMode && safetyEngineEnabled) return;
 
   // ═══════════════════════════════════════════════════════════════
   // MANUAL MODE (v8.8.0) — অপারেটরের সিদ্ধান্তই চূড়ান্ত, কোনো অটোমেশন/সুরক্ষা নেই।
@@ -2159,6 +2161,34 @@ void automationEngineTick() {
   }
 
 
+
+  // AUTO + safety OFF: operator intents and lighting schedule only.
+  // Snapshot fan/alarm intent for release; never switch the heater here.
+  static bool floorOwned = false, floorFanIntent = false, floorAlarmIntent = false;
+  static String floorSpeedIntent = "OFF";
+  if (!safetyEngineEnabled) {
+    emergencySurvivalMode = false;
+    purgeActive = false;
+    hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature,
+      worstCaseMaxTemp + farmConfig.tempOffset, dht2Available);
+    if (hardFloorActive) {
+      if (!floorOwned) {
+        floorFanIntent = relayTarget.fan;
+        floorAlarmIntent = relayTarget.alarm;
+        floorSpeedIntent = relayTarget.fanSpeed;
+        floorOwned = true;
+      }
+      requestFan(true, "HIGH");
+      requestAlarm(true);
+    } else if (floorOwned) {
+      requestFan(floorFanIntent, floorSpeedIntent);
+      requestAlarm(floorAlarmIntent);
+      floorOwned = false;
+    }
+    controlLighting();
+    return;
+  }
+  floorOwned = false;
 
   // ════ ALWAYS-ON HARD FLOOR (works even when safety engine OFF) ════
   // If actual temperature exceeds HARD_FLOOR_TEMP_C, force fan + alarm ON.
@@ -2716,6 +2746,7 @@ void checkEmergencyTriggers() {
 
 void enterESM(String reason) {
   if (emergencySurvivalMode) return;
+  if (!safetyEngineEnabled && !manualAbsolute()) return;
   // MANUAL ABSOLUTE (engine OFF): never take over relays — siren + alert only.
   // MANUAL + engine ON: ESM engages normally to protect the flock.
   if (manualAbsolute()) {
@@ -4057,6 +4088,8 @@ void fetchConfig() {
     bool newVal = doc["safety_engine_enabled"] | true;
     if (newVal != safetyEngineEnabled || safetyCachedFromNvs) {
       safetyEngineEnabled = newVal;
+      safetyEngine.setFullSafetyEnabled(newVal);
+      if (!newVal) { emergencySurvivalMode = false; purgeActive = false; }
       safetyCachedFromNvs = false;
       saveCachedSafetyEngine(newVal);
       Serial.printf("🛡️ Safety Engine %s (live from cloud, cached to NVS). "
@@ -4218,8 +4251,8 @@ void checkCommands() {
         // Acknowledge
         if (id.length() > 0) {
           sendCommandAck(id, lease, cmdApplied, cmdApplied ? "" : "safety_arbiter_rejected");
-          // Phase 3: record applied command for idempotency
-          recordAppliedCommand(cri);
+          // Only applied commands may be replayed as successful.
+          if (cmdApplied) recordAppliedCommand(cri);
         }
       }
     }
@@ -4451,6 +4484,7 @@ void checkWifiTrial() {
   if (wifiConnected) {
     wifiTrialPending = false;
     Serial.printf("✅ New WiFi confirmed working: [%s]\n", activeWifiSSID.c_str());
+    if (wifiPortalActive) stopWifiPortal("new_wifi_confirmed");
     return;
   }
   if (millis() - wifiTrialStartMs < WIFI_TRIAL_TIMEOUT_MS) return;
@@ -5552,7 +5586,7 @@ void setup() {
   safeModeActive = true;
   safeModeEndTime = stabilizingEndTime;
   transitionTo(STATE_BOOT, "POWER_ON");
-  if (!manualAbsolute()) {
+  if (!manualAbsolute() && safetyEngineEnabled) {
     requestFan(true, "HIGH"); // Ventilation during boot (AUTO only)
   } else {
     Serial.println("🟡 [MANUAL] Boot ventilation skipped — operator relay state restored");
@@ -5592,7 +5626,7 @@ void setup() {
 
   if (!sensorOK) {
     sensorErrorMode = true; failsafeMode = true;
-    if (!manualAbsolute()) requestFan(true, "HIGH");
+    if (!manualAbsolute() && safetyEngineEnabled) requestFan(true, "HIGH");
     else Serial.println("🟡 [MANUAL] Boot sensor-fail fan skipped (manual absolute)");
   }
 
@@ -5648,6 +5682,7 @@ void setup() {
 // ╚═══════════════════════════════════════════════════════════════════════╝
 
 void updateActuatorEffectTracking() {
+  if (!safetyEngineEnabled && !manualAbsolute()) return;
   unsigned long now = millis();
   // Fan effect tracking
   if (fanOn && fanOnSince == 0) { tempAtFanStart = temperature; fanOnSince = now; }
@@ -5672,6 +5707,7 @@ void updateActuatorEffectTracking() {
 }
 
 void updateThermalModel() {
+  if (!safetyEngineEnabled && !manualAbsolute()) return;
   unsigned long now = millis();
   if (lastThermalModelUpdate == 0) {
     thermalExpectedTemp = temperature;
@@ -5720,7 +5756,7 @@ void updateThermalModel() {
 
 
 void callBackendSafetyEngine() {
-  if (!wifiConnected || emergencySurvivalMode) return;
+  if (!safetyEngineEnabled || manualAbsolute() || !wifiConnected || emergencySurvivalMode) return;
   unsigned long now = millis();
   if (now - safetyEngine.lastSafetyEngineCall < 60000UL) return;
   safetyEngine.markSafetyEngineCalled(now);
@@ -6215,9 +6251,11 @@ void loop() {
   // In MANUAL mode it still evaluates INV-1..INV-8 and raises the siren
   // + cloud alerts, but it NEVER drives a relay — manual is absolute.
   // ═══════════════════════════════════════════════════════════════
+  safetyEngine.setFullSafetyEnabled(safetyEngineEnabled);
   safetyEngine.setManualAbsolute(manualAbsolute());
   safetyEngine.arbiterTick(temperature, humidity, ammonia,
-    !sensorErrorMode, fanOn, heaterOn, temperature2, dht2Available);
+    !sensorErrorMode, fanOn, heaterOn,
+    safetyEngineEnabled ? temperature2 : worstCaseMaxTemp + farmConfig.tempOffset, dht2Available);
 
   // --- Sensor Manager (read all sensors, filter, validate) ---
   if (intervalPassed(now, lastSensorRead, SENSOR_READ_INTERVAL)) {
@@ -6238,9 +6276,11 @@ void loop() {
   // --- Safety Arbiter AGAIN after all processing ---
   // The arbiter is the final authority in AUTO. In MANUAL it only detects and
   // alarms (siren + cloud alert) — relay actuation stays with the operator.
+  safetyEngine.setFullSafetyEnabled(safetyEngineEnabled);
   safetyEngine.setManualAbsolute(manualAbsolute());
   safetyEngine.arbiterTick(temperature, humidity, ammonia,
-    !sensorErrorMode, fanOn, heaterOn, temperature2, dht2Available);
+    !sensorErrorMode, fanOn, heaterOn,
+    safetyEngineEnabled ? temperature2 : worstCaseMaxTemp + farmConfig.tempOffset, dht2Available);
 
   // --- Relay Manager (single hardware write point) ---
   relayManagerApply();

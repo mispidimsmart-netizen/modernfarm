@@ -5,7 +5,8 @@
  * ARCHITECTURE: Invariant-based, NOT state-based.
  * Safety invariants are evaluated every 500ms INDEPENDENTLY of automation.
  * The arbiter directly writes to GPIO pins, bypassing the relay manager.
- * No configuration, mode, override, or timer can suppress a safety invariant.
+ * AUTO safety OFF opts out of full invariants: only the 42°C hard floor remains.
+ * MANUAL keeps operator-owned relays; only the siren may be automatic.
  *
  * INVARIANTS (must NEVER be violated):
  *   INV-1: If temp > lethal_high → ventilation forced continuously
@@ -167,6 +168,17 @@ struct GpioAssignment {
   const char* deviceName;
 };
 
+// Shared policy used by the arbiter and the sketch. Ignore missing sensors,
+// but never let a missing primary hide a valid hot secondary sensor.
+inline bool safetyHardFloorNext(bool active, float t1, float t2, bool t2ok) {
+  bool valid1 = !isnan(t1);
+  bool valid2 = t2ok && !isnan(t2);
+  if (!valid1 && !valid2) return active;
+  float hottest = valid1 ? t1 : t2;
+  if (valid2 && t2 > hottest) hottest = t2;
+  return active ? hottest > 40.0f : hottest >= 42.0f;
+}
+
 class SafetyEngine {
 public:
   SafetyArbiterResult lastResult;
@@ -312,6 +324,14 @@ public:
   }
   bool isManualAbsolute() const { return _manualAbsolute; }
 
+  void setFullSafetyEnabled(bool enabled) {
+    if (_fullSafetyEnabled == enabled) return;
+    _fullSafetyEnabled = enabled;
+    lastArbiterTick = 0; // do not return a stale full-safety decision after opt-out
+    lastResult = {false, false, false, false, false, false, false, "NORMAL"};
+    backendSafetyActive = false;
+  }
+
   SafetyArbiterResult arbiterTick(
     float temperature, float humidity, float ammonia,
     bool sensorValid, bool fanCurrentlyOn, bool heaterCurrentlyOn,
@@ -332,6 +352,21 @@ public:
     // ── Update worst-case sensors ──
     updateWorstCase(temperature, temp2, dht2ok);
     
+    // AUTO opt-out: no sensor-loss, NH3, cold, boot-purge or heater veto.
+    // MANUAL continues danger evaluation, with the existing relay-write guard.
+    if (!_fullSafetyEnabled && !_manualAbsolute) {
+      _hardFloorOnlyActive = safetyHardFloorNext(_hardFloorOnlyActive, temperature, temp2, dht2ok);
+      if (_hardFloorOnlyActive) {
+        result.forceFanOn = true;
+        result.safetyActive = true;
+        result.reason = "HARD_FLOOR_42C";
+        _directWriteRelay(fanPin, true);
+        _setAlarm(true);
+      }
+      lastResult = result;
+      return result;
+    }
+
     // ── Post-reboot protocol ──
     checkRebootSafety(now);
     
@@ -649,6 +684,7 @@ public:
   bool isSafetyActive()     { return lastResult.safetyActive; }
   
   bool isHeaterAllowed() {
+    if (!_fullSafetyEnabled || _manualAbsolute) return true;
     if (lastResult.forceHeaterOff) return false;
     if (lastResult.forceHeaterOn)  return true;
     if (rebootSafety.heaterLocked) return false;
@@ -680,6 +716,15 @@ public:
   // OTA must call this in its download loop to maintain safety.
   // Returns true if OTA must abort immediately.
   bool otaSafetyCheck(float currentTemp, bool sensorValid) {
+    if (!_fullSafetyEnabled && !_manualAbsolute) {
+      _hardFloorOnlyActive = safetyHardFloorNext(_hardFloorOnlyActive, currentTemp, NAN, false);
+      if (_hardFloorOnlyActive) {
+        _directWriteRelay(fanPin, true);
+        _setAlarm(true);
+        return true;
+      }
+      return false;
+    }
     // Run a mini-arbiter: check lethal invariants only
     if (!sensorValid || _safeElapsed(millis(), _lastSensorUpdate) > SENSOR_MISSING_TIMEOUT_MS) {
       // Sensor gone during OTA → abort, force fan
@@ -807,6 +852,8 @@ private:
     digitalWrite(pin, on ? RELAY_ACTIVE_LOW : !RELAY_ACTIVE_LOW);
   }
 
+  bool _fullSafetyEnabled = true;
+  bool _hardFloorOnlyActive = false;
   bool _manualAbsolute = false;
   bool _manualSuppressLogged = false;
 };
