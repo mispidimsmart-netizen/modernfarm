@@ -1,0 +1,74 @@
+name: Flutter App CI
+
+on:
+  push:
+    branches: [main, 'fix/**']
+    paths:
+      - 'mobile/farmeye_app/**'
+      - '.github/workflows/flutter-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mobile/farmeye_app/**'
+      - '.github/workflows/flutter-ci.yml'
+
+jobs:
+  flutter-build-and-test:
+    name: Analyze, Test & Build APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile/farmeye_app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.x'
+          channel: 'stable'
+          cache: true
+
+      - name: Ensure Android Gradle Wrapper & App Icons Exist
+        run: |
+          if [ ! -f android/gradlew ]; then
+            flutter create --platforms=android --project-name farmeye_app --org bd.pro.farmeye /tmp/farmeye_tpl
+            cp -n /tmp/farmeye_tpl/android/gradlew android/gradlew
+            cp -n /tmp/farmeye_tpl/android/gradlew.bat android/gradlew.bat
+            mkdir -p android/gradle
+            cp -rn /tmp/farmeye_tpl/android/gradle/* android/gradle/
+            cp -rn /tmp/farmeye_tpl/android/app/src/main/res/mipmap-* android/app/src/main/res/
+            chmod +x android/gradlew
+          fi
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Run Dart static analyzer
+        run: flutter analyze --fatal-infos
+
+      - name: Run Flutter unit & widget tests
+        run: flutter test
+
+      - name: Build Android Debug APK
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'placeholder-anon-key' }}
+        run: >
+          flutter build apk --debug
+          --dart-define=SUPABASE_URL=$SUPABASE_URL
+          --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: farmeye-flutter-debug-apk
+          path: mobile/farmeye_app/build/app/outputs/flutter-apk/app-debug.apk

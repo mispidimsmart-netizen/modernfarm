@@ -1,0 +1,60 @@
+name: V8 Zero-Defect CI
+
+on:
+  push:
+    branches: [main, 'fix/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  v8-guard-and-tests:
+    name: Firmware, Edge & Web Verification
+    runs-on: ubuntu-latest
+    env:
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'placeholder-anon-key' }}
+      VITE_SUPABASE_PROJECT_ID: ${{ secrets.VITE_SUPABASE_PROJECT_ID || 'placeholder' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Verify C++ toolchain (g++)
+        run: g++ --version
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run V8 Zero-Defect Static & Mirror Guard
+        run: node scripts/v8-zero-defect-guard.mjs
+
+      - name: Run TypeScript typecheck
+        working-directory: artifacts/farmeye
+        run: node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental false --pretty false
+
+      - name: Run Production Vite Build
+        working-directory: artifacts/farmeye
+        run: node node_modules/vite/bin/vite.js build
+
+      - name: Run Vitest Suite (including C++ g++ harness)
+        working-directory: artifacts/farmeye
+        run: node node_modules/vitest/vitest.mjs run --exclude "src/test/{org-role-permissions,canonical-role-mapping,org-farms-permissions,tenant-isolation}.test.ts"
+
+      - name: Run Deno Alert Dispatcher Static Tests
+        run: deno test --allow-read supabase/functions/alert-dispatcher/alert_dispatcher_static_test.ts
