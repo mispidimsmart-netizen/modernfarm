@@ -398,14 +398,11 @@ export function useSensorReadings(hours: number = 24) {
     queryKey: ['sensor_readings', user?.id, selectedFarmId, hours],
     queryFn: async () => {
       if (!user) return [];
-      let query = supabase
+      const query = supabase
         .from('sensor_readings')
         .select('*')
-        .eq('user_id', user.id)
+        .match(selectedFarmId ? { farm_id: selectedFarmId } : { user_id: user.id })
         .gte('recorded_at', since);
-      if (selectedFarmId) {
-        query = query.eq('farm_id', selectedFarmId);
-      }
       const { data, error } = await query.order('recorded_at', { ascending: true });
       if (error) throw error;
       return data as SensorReading[];

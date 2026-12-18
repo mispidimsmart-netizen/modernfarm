@@ -1,4 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmType } from '@/hooks/useFarmType';
@@ -67,6 +69,7 @@ const POULTRY_CONSTANTS = {
 
 export function useFarmPerformance(days: number = 7) {
   const { user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const { isLayer, isBroiler } = useFarmType();
   const { data: activeBatch } = useActiveBatch();
   const { data: flockInfo } = useFlockInfo();
@@ -76,7 +79,7 @@ export function useFarmPerformance(days: number = 7) {
   const startDateStr = startDate.toISOString().split('T')[0];
   
   return useQuery({
-    queryKey: ['farm-performance', user?.id, days, isLayer],
+    queryKey: ['farm-performance', user?.id, scopeFarmId, days, isLayer],
     queryFn: async (): Promise<WeeklyPerformance> => {
       if (!user) throw new Error('Not authenticated');
       
@@ -84,7 +87,7 @@ export function useFarmPerformance(days: number = 7) {
       const { data: readings } = await supabase
         .from('sensor_readings')
         .select('recorded_at, temperature, humidity, ammonia, water_usage')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .gte('recorded_at', startDateStr)
         .order('recorded_at', { ascending: true });
       

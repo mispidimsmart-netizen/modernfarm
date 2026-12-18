@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { sensorScope, sensorRealtimeFilter } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { motion } from 'framer-motion';
 import { SunDim, Plug, WifiOff } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -21,6 +23,7 @@ const toBn = (n: number) => String(n).replace(/\d/g, (d) => '০১২৩৪৫�
 
 export function LightSensorCard() {
   const { language, user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const [lux, setLux] = useState<number | null>(null);
   const [hasData, setHasData] = useState<boolean | null>(null);
   const [recordedAt, setRecordedAt] = useState<Date | null>(null);
@@ -35,7 +38,7 @@ export function LightSensorCard() {
       const { data } = await supabase
         .from('sensor_readings')
         .select('light_lux, recorded_at')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .not('light_lux', 'is', null)
         .order('recorded_at', { ascending: false })
         .limit(1)
@@ -56,7 +59,7 @@ export function LightSensorCard() {
     const channel = supabase
       .channel(`dashboard-lux-card-${rtId}`)
       .on('postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'sensor_readings', filter: `user_id=eq.${user.id}` },
+        { event: 'INSERT', schema: 'public', table: 'sensor_readings', filter: sensorRealtimeFilter(user.id, scopeFarmId) },
         (payload) => {
           const v = (payload.new as any)?.light_lux;
           const t = (payload.new as any)?.recorded_at;
@@ -76,7 +79,7 @@ export function LightSensorCard() {
       clearInterval(interval);
       clearInterval(ticker);
     };
-  }, [user]);
+  }, [user, scopeFarmId]);
 
   // ─── State 2: LDR never reported (not installed) ──────────────────────
   if (hasData === false) {

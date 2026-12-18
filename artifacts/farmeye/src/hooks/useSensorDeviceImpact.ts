@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import {
@@ -27,11 +28,10 @@ export function useSensorDeviceImpact({ userId, selectedFarmId, hours, language,
       let q = supabase
         .from('sensor_readings')
         .select('recorded_at, temperature, humidity, ammonia, water_usage, light_lux')
-        .eq('user_id', userId)
+        .match(sensorScope(userId, selectedFarmId))
         .gte('recorded_at', since)
         .order('recorded_at', { ascending: true })
         .limit(2000);
-      if (selectedFarmId) q = q.eq('farm_id', selectedFarmId);
       const { data, error } = await q;
       if (error) throw error;
       return data || [];

@@ -276,3 +276,34 @@ describe('app: MANUAL control page contract', () => {
     expect(vite).toContain("...(mode === 'development' ? [runtimeErrorOverlay()] : [])");
   });
 });
+
+describe('app: sensor readings are never filtered by the viewer alone', () => {
+  const src = (p: string) => readFileSync(resolve(root, 'src', p), 'utf8');
+  const files = [
+    'hooks/useWaterAnomalyDetection.ts', 'hooks/useBroilerWaterMonitor.ts', 'hooks/useAmmoniaTrendDetection.ts',
+    'hooks/useMultiShedData.ts', 'hooks/useEggCorrelation.ts', 'hooks/useFarmPerformance.ts',
+    'hooks/useCostAnalytics.ts', 'hooks/useSensorDeviceImpact.ts',
+    'components/lighting/LDRStatusBanner.tsx', 'components/lighting/LDRSettingsCard.tsx',
+    'components/dashboard/LightTrendChart.tsx', 'components/dashboard/LightSensorCard.tsx',
+    'components/dashboard/DailyLightSummaryCard.tsx', 'components/dashboard/DailyReportCard.tsx',
+  ];
+  for (const file of files) {
+    it(`${file} reads by selected farm`, () => {
+      const text = src(file);
+      const at = text.indexOf("from('sensor_readings')");
+      expect(at).toBeGreaterThan(-1);
+      const query = text.slice(at, at + 400);
+      expect(query).toContain('.match(sensorScope(');
+      expect(query).not.toContain(".eq('user_id'");
+      expect(text).not.toContain('filter: `user_id=eq.');
+    });
+  }
+
+  it('falls back to the user only when no farm is selected', async () => {
+    const { sensorScope, sensorRealtimeFilter } = await import('@/lib/sensorScope');
+    expect(sensorScope('u1', 'f1')).toEqual({ farm_id: 'f1' });
+    expect(sensorScope('u1', null)).toEqual({ user_id: 'u1' });
+    expect(sensorRealtimeFilter('u1', 'f1')).toBe('farm_id=eq.f1');
+    expect(sensorRealtimeFilter('u1', null)).toBe('user_id=eq.u1');
+  });
+});

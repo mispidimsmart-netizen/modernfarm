@@ -1,4 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { today as farmToday, daysAgoDate } from '@/api/types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -27,6 +29,7 @@ interface DailySummary {
 
 export function DailyReportCard() {
   const { user, language } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const [showDetails, setShowDetails] = useState(false);
 
   const today = farmToday();
@@ -53,13 +56,13 @@ export function DailyReportCard() {
 
   // Fetch today's sensor readings for min/max
   const { data: sensorStats } = useQuery({
-    queryKey: ['sensor-stats-today', user?.id, today],
+    queryKey: ['sensor-stats-today', user?.id, scopeFarmId, today],
     queryFn: async () => {
       if (!user) return null;
       const { data, error } = await supabase
         .from('sensor_readings')
         .select('temperature, humidity, water_usage')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .gte('recorded_at', `${today}T00:00:00Z`)
         .lte('recorded_at', `${today}T23:59:59Z`);
       

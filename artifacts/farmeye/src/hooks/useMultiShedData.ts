@@ -1,4 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useSheds } from './useSheds';
@@ -52,11 +54,12 @@ function getPrimaryDeviceForShed(devices: DeviceHealth[], shedId: string): Devic
 // Fetch latest sensor readings per shed
 export function useMultiShedData() {
   const { user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const { data: sheds } = useSheds();
   const { data: allDeviceHealth } = useAllDeviceHealth();
   
   return useQuery({
-    queryKey: ['multi-shed-overview', user?.id, sheds?.length],
+    queryKey: ['multi-shed-overview', user?.id, scopeFarmId, sheds?.length],
     queryFn: async (): Promise<ShedOverview[]> => {
       if (!user || !sheds || sheds.length === 0) return [];
       
@@ -67,7 +70,7 @@ export function useMultiShedData() {
       const { data: readings, error } = await supabase
         .from('sensor_readings')
         .select('*')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .in('shed_id', shedIds)
         .order('recorded_at', { ascending: false })
         .limit(100); // Get recent readings to find latest per shed

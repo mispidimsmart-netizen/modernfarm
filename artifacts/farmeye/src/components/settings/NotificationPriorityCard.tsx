@@ -271,8 +271,18 @@ export function NotificationPriorityCard() {
                 type="number"
                 min={1}
                 max={10}
-                value={config?.ignored_critical_threshold ?? 3}
-                onChange={(e) => updateConfig.mutate({ ignored_critical_threshold: parseInt(e.target.value) || 3 })}
+                // Saved when the field is left (not per keystroke): typing "10"
+                // must not store 1 on the way. Out-of-range input is clamped.
+                key={config?.ignored_critical_threshold ?? 3}
+                defaultValue={config?.ignored_critical_threshold ?? 3}
+                onBlur={(e) => {
+                  const current = config?.ignored_critical_threshold ?? 3;
+                  const parsed = parseInt(e.target.value, 10);
+                  const next = Number.isFinite(parsed) ? Math.min(10, Math.max(1, parsed)) : current;
+                  e.target.value = String(next);
+                  if (next !== current) updateConfig.mutate({ ignored_critical_threshold: next });
+                }}
+                onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
                 className="h-7 w-16 text-center text-xs"
               />
               <span className="text-xs text-muted-foreground">

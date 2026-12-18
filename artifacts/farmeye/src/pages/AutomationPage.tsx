@@ -88,7 +88,8 @@ export function AutomationPage() {
   }, [savedThresholdKey]);
   // Switching farms always discards the previous farm's unsaved edits.
   useEffect(() => {
-    setThresholdDraft(JSON.parse(lastSyncedKeyRef.current) as ThresholdDraft);
+    lastSyncedKeyRef.current = savedThresholdKey;
+    setThresholdDraft(JSON.parse(savedThresholdKey) as ThresholdDraft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedFarmId]);
 

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { motion } from 'framer-motion';
 import { SunDim, Moon, Sun } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -11,6 +13,7 @@ import { supabase } from '@/integrations/supabase/client';
  */
 export function DailyLightSummaryCard() {
   const { language, user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const [readings, setReadings] = useState<{ lux: number; ts: Date }[] | null>(null);
 
   useEffect(() => {
@@ -22,7 +25,7 @@ export function DailyLightSummaryCard() {
       const { data } = await supabase
         .from('sensor_readings')
         .select('light_lux, recorded_at')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .gte('recorded_at', since)
         .not('light_lux', 'is', null)
         .order('recorded_at', { ascending: true })
@@ -37,7 +40,7 @@ export function DailyLightSummaryCard() {
     fetch24h();
     const interval = setInterval(fetch24h, 5 * 60 * 1000); // refresh every 5 min
     return () => { mounted = false; clearInterval(interval); };
-  }, [user]);
+  }, [user, scopeFarmId]);
 
   const summary = useMemo(() => {
     if (!readings || readings.length === 0) return null;

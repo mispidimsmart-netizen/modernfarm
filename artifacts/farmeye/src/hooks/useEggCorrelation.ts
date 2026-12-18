@@ -1,4 +1,6 @@
 import { useMemo } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
@@ -66,6 +68,7 @@ function getConfidence(dataPoints: number): 'low' | 'medium' | 'high' {
 
 export function useEggCorrelation(days: number = 30) {
   const { user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
 
   // Fetch last N days of egg production
   const { data: eggData } = useQuery({
@@ -90,7 +93,7 @@ export function useEggCorrelation(days: number = 30) {
 
   // Fetch sensor readings for same period
   const { data: sensorData } = useQuery({
-    queryKey: ['egg-correlation-sensors', user?.id, days],
+    queryKey: ['egg-correlation-sensors', user?.id, scopeFarmId, days],
     queryFn: async () => {
       if (!user) return [];
       const startDate = subDays(new Date(), days);
@@ -98,7 +101,7 @@ export function useEggCorrelation(days: number = 30) {
       const { data, error } = await supabase
         .from('sensor_readings')
         .select('recorded_at, temperature, humidity, ammonia')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .gte('recorded_at', startDate.toISOString())
         .order('recorded_at', { ascending: true });
 

@@ -1,4 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useEggProduction, useFeedConsumption, useFeedInventory, useExpenses } from './useFarmManagement';
@@ -13,6 +15,7 @@ export type { CostAnalytics };
  */
 export function useCostAnalytics(days: number = 30): CostAnalytics {
   const { user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const { data: eggProduction } = useEggProduction(days);
   const { data: feedConsumption } = useFeedConsumption(days);
   const { data: feedInventory } = useFeedInventory();
@@ -20,7 +23,7 @@ export function useCostAnalytics(days: number = 30): CostAnalytics {
 
   // Sensor readings power both water usage and fan runtime estimates
   const { data: sensorLogs } = useQuery({
-    queryKey: ['sensor-logs-analytics', user?.id, days],
+    queryKey: ['sensor-logs-analytics', user?.id, scopeFarmId, days],
     queryFn: async () => {
       const startDate = new Date();
       startDate.setDate(startDate.getDate() - days);
@@ -28,6 +31,7 @@ export function useCostAnalytics(days: number = 30): CostAnalytics {
       const { data, error } = await supabase
         .from('sensor_readings')
         .select('recorded_at, water_usage')
+        .match(sensorScope(user!.id, scopeFarmId))
         .gte('recorded_at', startDate.toISOString())
         .order('recorded_at', { ascending: true });
 

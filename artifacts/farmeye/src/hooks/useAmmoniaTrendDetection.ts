@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
@@ -33,14 +35,15 @@ const MIN_READINGS_FOR_EARLY_WARNING = 3; // Minimum readings needed for 30-min 
 async function getAmmoniaReadings(
   userId: string,
   shedId: string | null,
-  hours: number
+  hours: number,
+  farmId: string | null = null,
 ): Promise<{ ammonia: number; timestamp: Date }[]> {
   const startTime = subHours(new Date(), hours);
   
   let query = supabase
     .from('sensor_readings')
     .select('ammonia, recorded_at')
-    .eq('user_id', userId)
+    .match(sensorScope(userId, farmId))
     .gte('recorded_at', startTime.toISOString())
     .order('recorded_at', { ascending: true });
 
@@ -193,6 +196,7 @@ function detectEarlyWarning(
 
 export function useAmmoniaTrendDetection(currentAmmonia: number | null) {
   const { user, language } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const { selectedShedId } = useSelectedShed();
   const { toast } = useToast();
   const lastAlertTime = useRef<number>(0);
@@ -201,10 +205,10 @@ export function useAmmoniaTrendDetection(currentAmmonia: number | null) {
 
   // Fetch last 4 hours of ammonia readings
   const { data: ammoniaHistory } = useQuery({
-    queryKey: ['ammonia-history', user?.id, selectedShedId],
+    queryKey: ['ammonia-history', user?.id, scopeFarmId, selectedShedId],
     queryFn: async () => {
       if (!user) return null;
-      return getAmmoniaReadings(user.id, selectedShedId, 4);
+      return getAmmoniaReadings(user.id, selectedShedId, 4, scopeFarmId);
     },
     enabled: !!user,
     staleTime: 2 * 60 * 1000, // 2 minutes

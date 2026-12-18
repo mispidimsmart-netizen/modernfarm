@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { sensorScope, sensorRealtimeFilter } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { motion } from 'framer-motion';
 import { CheckCircle2, XCircle, Sun, Loader2 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -13,6 +15,7 @@ import { Badge } from '@/components/ui/badge';
  */
 export function LDRStatusBanner() {
   const { language, user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const [lux, setLux] = useState<number | null>(null);
   const [detected, setDetected] = useState<boolean | null>(null);
   const [lastSeen, setLastSeen] = useState<Date | null>(null);
@@ -26,7 +29,7 @@ export function LDRStatusBanner() {
       const { data } = await supabase
         .from('sensor_readings')
         .select('light_lux, recorded_at')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .order('recorded_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -47,7 +50,7 @@ export function LDRStatusBanner() {
     const channel = supabase
       .channel(`ldr-status-banner-${rtId}`)
       .on('postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'sensor_readings', filter: `user_id=eq.${user.id}` },
+        { event: 'INSERT', schema: 'public', table: 'sensor_readings', filter: sensorRealtimeFilter(user.id, scopeFarmId) },
         (payload) => {
           const value = (payload.new as any)?.light_lux;
           const ts = (payload.new as any)?.recorded_at;
@@ -61,7 +64,7 @@ export function LDRStatusBanner() {
     const interval = setInterval(fetchLatest, 30000);
 
     return () => { mounted = false; supabase.removeChannel(channel); clearInterval(interval); };
-  }, [user]);
+  }, [user, scopeFarmId]);
 
   // Friendly lux label (Bengali-first)
   const luxLabel = (() => {

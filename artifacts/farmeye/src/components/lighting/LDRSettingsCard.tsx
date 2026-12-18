@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { sensorScope, sensorRealtimeFilter } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { motion } from 'framer-motion';
 import { SunDim, Sun, CloudSun, Activity, Info } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -16,6 +18,7 @@ type LDRMode = 'sensor_only' | 'schedule_only' | 'hybrid';
 
 export function LDRSettingsCard() {
   const { language, user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const { data: schedule } = useLightingSchedule();
   const updateSchedule = useUpdateLightingSchedule();
   const { toast } = useToast();
@@ -50,7 +53,7 @@ export function LDRSettingsCard() {
       const { data } = await supabase
         .from('sensor_readings')
         .select('light_lux, recorded_at')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .order('recorded_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -68,7 +71,7 @@ export function LDRSettingsCard() {
     fetchLatest();
     const channel = supabase
       .channel(`ldr-lux-feed-${rtId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sensor_readings', filter: `user_id=eq.${user.id}` },
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sensor_readings', filter: sensorRealtimeFilter(user.id, scopeFarmId) },
         (payload) => {
           const lux = (payload.new as any)?.light_lux;
           if (lux !== null && lux !== undefined) {
@@ -80,7 +83,7 @@ export function LDRSettingsCard() {
     const interval = setInterval(fetchLatest, 30000);
 
     return () => { mounted = false; supabase.removeChannel(channel); clearInterval(interval); };
-  }, [user]);
+  }, [user, scopeFarmId]);
 
   const handleSave = () => {
     updateSchedule.mutate({

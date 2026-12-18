@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { motion } from 'framer-motion';
 import { LineChart, Line, XAxis, YAxis, ResponsiveContainer, Tooltip, CartesianGrid, ReferenceLine } from 'recharts';
 import { SunDim } from 'lucide-react';
@@ -11,6 +13,7 @@ import { supabase } from '@/integrations/supabase/client';
  */
 export function LightTrendChart() {
   const { language, user } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const [rows, setRows] = useState<{ time: string; lux: number; ts: number }[] | null>(null);
 
   useEffect(() => {
@@ -22,7 +25,7 @@ export function LightTrendChart() {
       const { data } = await supabase
         .from('sensor_readings')
         .select('light_lux, recorded_at')
-        .eq('user_id', user.id)
+        .match(sensorScope(user.id, scopeFarmId))
         .gte('recorded_at', since)
         .not('light_lux', 'is', null)
         .order('recorded_at', { ascending: true })
@@ -47,7 +50,7 @@ export function LightTrendChart() {
     fetch24h();
     const interval = setInterval(fetch24h, 5 * 60 * 1000);
     return () => { mounted = false; clearInterval(interval); };
-  }, [user, language]);
+  }, [user, language, scopeFarmId]);
 
   const maxLux = useMemo(() => (rows && rows.length ? Math.max(...rows.map((r) => r.lux)) : 0), [rows]);
 

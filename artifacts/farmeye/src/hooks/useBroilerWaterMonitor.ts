@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
@@ -26,14 +28,15 @@ export interface BroilerWaterResult {
 async function getWaterUsageForHours(
   userId: string,
   shedId: string | null,
-  hours: number
+  hours: number,
+  farmId: string | null = null,
 ): Promise<number[]> {
   const since = subHours(new Date(), hours);
 
   let query = supabase
     .from('sensor_readings')
     .select('water_usage, recorded_at')
-    .eq('user_id', userId)
+    .match(sensorScope(userId, farmId))
     .gte('recorded_at', since.toISOString())
     .order('recorded_at', { ascending: true });
 
@@ -56,6 +59,7 @@ async function getWaterUsageForHours(
  */
 export function useBroilerWaterMonitor(currentWaterUsage: number | null) {
   const { user, language } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const { selectedShedId } = useSelectedShed();
   const { toast } = useToast();
   const lastAlertTime = useRef<number>(0);
@@ -66,10 +70,10 @@ export function useBroilerWaterMonitor(currentWaterUsage: number | null) {
 
   // Fetch water usage for the last 6 hours
   const { data: waterHistory } = useQuery({
-    queryKey: ['broiler-water-history', user?.id, selectedShedId],
+    queryKey: ['broiler-water-history', user?.id, scopeFarmId, selectedShedId],
     queryFn: async () => {
       if (!user) return null;
-      return getWaterUsageForHours(user.id, selectedShedId, windowHours);
+      return getWaterUsageForHours(user.id, selectedShedId, windowHours, scopeFarmId);
     },
     enabled: !!user,
     staleTime: 2 * 60 * 1000, // 2 minutes

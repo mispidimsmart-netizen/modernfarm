@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { sensorScope } from '@/lib/sensorScope';
+import { useSensorScopeFarmId } from '@/hooks/useSensorScope';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
@@ -28,12 +30,13 @@ async function getWaterUsageForPeriod(
   userId: string,
   shedId: string | null,
   startDate: Date,
-  endDate: Date
+  endDate: Date,
+  farmId: string | null = null,
 ): Promise<number[]> {
   let query = supabase
     .from('sensor_readings')
     .select('water_usage, recorded_at')
-    .eq('user_id', userId)
+    .match(sensorScope(userId, farmId))
     .gte('recorded_at', startDate.toISOString())
     .lte('recorded_at', endDate.toISOString())
     .order('recorded_at', { ascending: true });
@@ -58,7 +61,8 @@ async function getWaterUsageForPeriod(
 async function getDailyWaterTotals(
   userId: string,
   shedId: string | null,
-  days: number
+  days: number,
+  farmId: string | null = null,
 ): Promise<{ date: string; total: number }[]> {
   const results: { date: string; total: number }[] = [];
   const today = new Date();
@@ -68,7 +72,7 @@ async function getDailyWaterTotals(
     const start = startOfDay(date);
     const end = endOfDay(date);
     
-    const readings = await getWaterUsageForPeriod(userId, shedId, start, end);
+    const readings = await getWaterUsageForPeriod(userId, shedId, start, end, farmId);
     const total = readings.length > 0 
       ? readings.reduce((sum, val) => sum + val, 0) / readings.length * 24 // Approximate daily total
       : 0;
@@ -84,6 +88,7 @@ async function getDailyWaterTotals(
 
 export function useWaterAnomalyDetection(currentWaterUsage: number | null) {
   const { user, language } = useAuth();
+  const scopeFarmId = useSensorScopeFarmId();
   const { selectedShedId } = useSelectedShed();
   const { data: farmSettings } = useFarmSettings();
   const { toast } = useToast();
@@ -97,10 +102,10 @@ export function useWaterAnomalyDetection(currentWaterUsage: number | null) {
 
   // Fetch last 3 days water usage averages
   const { data: waterHistory } = useQuery({
-    queryKey: ['water-history', user?.id, selectedShedId],
+    queryKey: ['water-history', user?.id, scopeFarmId, selectedShedId],
     queryFn: async () => {
       if (!user) return null;
-      return getDailyWaterTotals(user.id, selectedShedId, 4); // Today + 3 previous days
+      return getDailyWaterTotals(user.id, selectedShedId, 4, scopeFarmId); // Today + 3 previous days
     },
     enabled: !!user,
     staleTime: 5 * 60 * 1000, // 5 minutes

@@ -287,6 +287,7 @@ export function useSendDeviceCommand() {
             .select('is_online,last_seen_at');
           if (selectedFarmId) hq = hq.eq('farm_id', selectedFarmId);
           else hq = hq.eq('user_id', user.id);
+          if (resolvedShedId) hq = hq.eq('shed_id', resolvedShedId);
           const { data: dh } = await hq.order('last_seen_at', { ascending: false }).limit(1).maybeSingle();
           // Shared freshness rule — is_online alone can be a stale/seeded flag.
           isOnline = isDeviceOnlineFresh(dh as any);
@@ -341,6 +342,7 @@ export function useSendDeviceCommand() {
               .select('is_online,last_seen_at');
             if (selectedFarmId) hq = hq.eq('farm_id', selectedFarmId);
             else hq = hq.eq('user_id', user.id);
+            if (resolvedShedId) hq = hq.eq('shed_id', resolvedShedId);
             const { data: dh } = await hq
               .order('last_seen_at', { ascending: false })
               .limit(1)

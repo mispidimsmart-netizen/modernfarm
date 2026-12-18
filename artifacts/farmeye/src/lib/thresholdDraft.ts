@@ -75,20 +75,21 @@ export function validateThresholdDraft(
   });
 
   // Cross-field: a maximum must stay above the farm's configured minimum.
-  const crossCheck = (field: ThresholdField, minValue: unknown) => {
+  // The margins mirror the database rule (max ≥ min + 0.5 °C / + 1 %).
+  const crossCheck = (field: ThresholdField, minValue: unknown, margin: number) => {
     const value = num(draft[field]);
     const lower = num(minValue);
     if (errors[field] || value === null || lower === null) return;
-    if (value <= lower) {
+    if (value < lower + margin) {
       errors[field] = {
         code: 'not_above_min',
-        bn: `সর্বনিম্ন মানের (${lower}) চেয়ে বেশি হতে হবে`,
-        en: `Must be higher than the minimum (${lower})`,
+        bn: `কমপক্ষে ${lower + margin} হতে হবে (সর্বনিম্ন মান ${lower})`,
+        en: `Must be at least ${lower + margin} (minimum is ${lower})`,
       };
     }
   };
-  crossCheck('temperature_max', settings?.temperature_min);
-  crossCheck('humidity_max', settings?.humidity_min);
+  crossCheck('temperature_max', settings?.temperature_min, 0.5);
+  crossCheck('humidity_max', settings?.humidity_min, 1);
 
   return errors;
 }

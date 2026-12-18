@@ -42,6 +42,11 @@ describe('threshold draft', () => {
     expect(errors.temperature_max?.code).toBe('not_above_min');
     expect(errors.humidity_max?.code).toBe('not_above_min');
     expect(validateThresholdDraft({ ...draft, temperature_max: '19', humidity_max: '41' }, saved)).toEqual({});
+    // Same margins as the database rule: +0.5 °C and +1 %.
+    const near = validateThresholdDraft({ ...draft, temperature_max: '18.3', humidity_max: '40.5' }, saved);
+    expect(near.temperature_max?.code).toBe('not_above_min');
+    expect(near.humidity_max?.code).toBe('not_above_min');
+    expect(validateThresholdDraft({ ...draft, temperature_max: '18.5', humidity_max: '41' }, saved)).toEqual({});
   });
 
   it('only sends the fields that changed', () => {
