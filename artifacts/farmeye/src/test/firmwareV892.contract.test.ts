@@ -238,4 +238,34 @@ describe('v8.9.3 firmware — mode leaks, dual-NAN floor, forensic TLS, physical
     expect(body).toContain('cloudHttpBegin(url, 3000);');
     expect(body).not.toMatch(/^\s*HTTPClient http;/m);
   });
+
+  it('routes remaining cloud endpoints through cloudHttpBegin and signs OTA boot reports', () => {
+    for (const sig of [
+      'void fetchConfig() {',
+      'void flushOtaTerminalReport() {',
+      'void checkOTAUpdate() {',
+      'void offlineBufferSync() {',
+      'void callBackendSafetyEngine() {',
+    ]) {
+      const body = fnBody(ino, sig);
+      expect(body, sig).toContain('cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS)');
+      expect(body, sig).not.toMatch(/^\s*HTTPClient http;/m);
+    }
+    const bootReport = fnBody(ino, 'void flushOtaTerminalReport() {');
+    expect(bootReport).toContain('attachSignature(http, payload);');
+  });
+
+  it('handles manual_override commands and rejects unknown commands with unknown_command', () => {
+    const body = fnBody(ino, 'void checkCommands() {');
+    expect(body).toContain('type == "stop_automation" || type == "manual_override"');
+    expect(body).toContain('sendCommandAck(id, lease, false, "unknown_command");');
+  });
+
+  it('auto-detects the ZMPT101B power sensor before raising power failure alerts', () => {
+    expect(inoLf).toContain('bool detectPowerSensor() {');
+    const checkPower = fnBody(ino, 'bool checkPowerFailure() {');
+    expect(checkPower).toContain('if (!powerSenseAvailable)');
+    const setupBody = fnBody(ino, 'void setup() {');
+    expect(setupBody).toContain('powerSenseAvailable = detectPowerSensor();');
+  });
 });

@@ -11,14 +11,19 @@ import { ManualDeviceGrid } from '@/components/control/ManualDeviceGrid';
 import { AutoDeviceGrid } from '@/components/control/AutoDeviceGrid';
 import { ActiveTimersSummary } from '@/components/control/ActiveTimersSummary';
 import { useFarmContext } from '@/context/FarmContext';
+import { useSelectedShed } from '@/hooks/useSheds';
 import { useCommandProgress } from '@/hooks/useCommandProgress';
 import { useControlPageState } from '@/hooks/useControlPageState';
 
 export function ControlPage() {
   const c = useControlPageState();
   const { selectedFarmId } = useFarmContext();
+  const { selectedShedId } = useSelectedShed();
   // Per-device command lifecycle (sent → device received → confirmed/failed).
-  const commandProgress = useCommandProgress({ farmId: selectedFarmId ?? undefined });
+  const commandProgress = useCommandProgress({
+    farmId: selectedFarmId ?? undefined,
+    shedId: selectedShedId ?? undefined,
+  });
 
   return (
     <div className="min-h-screen bg-background">

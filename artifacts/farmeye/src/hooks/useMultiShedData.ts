@@ -6,6 +6,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useSheds } from './useSheds';
 import { useAllDeviceHealth, DeviceHealth } from './useDeviceHealth';
 import { isDeviceOnline } from '@/lib/deviceFreshness';
+import { deriveManualMode } from '@/lib/manualMode';
+import { calculateHSI, HSI_THRESHOLDS_BY_FLOCK, DEFAULT_HSI_THRESHOLDS } from '@/lib/heatStressIndex';
 
 
 export interface ShedOverview {
@@ -27,16 +29,6 @@ export interface ShedOverview {
   mode: 'AUTO' | 'MANUAL' | 'FAIL_SAFE' | 'OFFLINE';
   failsafeMode: boolean;
   lastSyncAt: string | null;
-}
-
-// Calculate HSI level based on value
-function getHSILevel(hsi: number | null): ShedOverview['hsiLevel'] {
-  if (hsi === null) return 'normal';
-  if (hsi >= 85) return 'emergency';
-  if (hsi >= 80) return 'severe';
-  if (hsi >= 75) return 'moderate';
-  if (hsi >= 70) return 'mild';
-  return 'normal';
 }
 
 // Get the primary device for a shed (most recently seen)
@@ -65,20 +57,39 @@ export function useMultiShedData() {
       
       const shedIds = sheds.map(s => s.id);
       
-      // Fetch latest sensor readings for all sheds
-      // Get the most recent reading per shed using a subquery approach
-      const { data: readings, error } = await supabase
-        .from('sensor_readings')
-        .select('*')
-        .match(sensorScope(user.id, scopeFarmId))
-        .in('shed_id', shedIds)
-        .order('recorded_at', { ascending: false })
-        .limit(100); // Get recent readings to find latest per shed
-      
-      if (error) throw error;
-      
+      // Fetch latest sensor readings, device status, and farm automation mode in parallel
+      const [readingsRes, statusRes, settingsRes] = await Promise.all([
+        supabase
+          .from('sensor_readings')
+          .select('*')
+          .match(sensorScope(user.id, scopeFarmId))
+          .in('shed_id', shedIds)
+          .order('recorded_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('device_status')
+          .select('shed_id, manual_override, desired_manual_override')
+          .match(sensorScope(user.id, scopeFarmId))
+          .in('shed_id', shedIds),
+        supabase
+          .from('farm_settings')
+          .select('automation_mode')
+          .match(scopeFarmId ? { farm_id: scopeFarmId } : { user_id: user.id })
+          .maybeSingle(),
+      ]);
+
+      if (readingsRes.error) throw readingsRes.error;
+      const readings = readingsRes.data;
+      const statusRows = statusRes.error ? [] : (statusRes.data || []);
+      const farmSettings = settingsRes.error ? null : settingsRes.data;
+
+      const statusByShed: Record<string, { manual_override?: boolean | null; desired_manual_override?: boolean | null }> = {};
+      for (const row of statusRows) {
+        if (row.shed_id) statusByShed[row.shed_id] = row;
+      }
+
       // Group readings by shed and get latest
-      const latestByShed: Record<string, typeof readings[0]> = {};
+      const latestByShed: Record<string, NonNullable<typeof readings>[0]> = {};
       for (const reading of readings || []) {
         if (reading.shed_id && !latestByShed[reading.shed_id]) {
           latestByShed[reading.shed_id] = reading;
@@ -90,12 +101,22 @@ export function useMultiShedData() {
         const reading = latestByShed[shed.id];
         const device = allDeviceHealth ? getPrimaryDeviceForShed(allDeviceHealth, shed.id) : null;
         
-        // Calculate HSI if we have readings
-        const hsi = reading 
-          ? Number(reading.temperature) + (Number(reading.humidity) * 0.1)
+        // Canonical HSI calculation & thresholds matching firmware
+        const flockType = (shed as { farm_type?: string | null }).farm_type === 'broiler' ? 'broiler' : 'layer';
+        const thresholds = HSI_THRESHOLDS_BY_FLOCK[flockType] ?? DEFAULT_HSI_THRESHOLDS;
+        const hsiResult = reading
+          ? calculateHSI(Number(reading.temperature), Number(reading.humidity), thresholds)
           : null;
+        const hsi = hsiResult ? hsiResult.index : null;
+        const hsiLevel: ShedOverview['hsiLevel'] = hsiResult ? hsiResult.level : 'normal';
         
-        // Determine mode based on device health
+        // Determine mode from health + device_status + farm_settings
+        const shedStatus = statusByShed[shed.id];
+        const isManual = deriveManualMode({
+          automationMode: farmSettings?.automation_mode,
+          desiredManualOverride: !!shedStatus?.desired_manual_override,
+          manualOverride: !!shedStatus?.manual_override,
+        });
         let mode: ShedOverview['mode'] = 'OFFLINE';
         if (device) {
           if (!isDeviceOnline(device as any)) {
@@ -103,7 +124,7 @@ export function useMultiShedData() {
           } else if (device.failsafe_mode) {
             mode = 'FAIL_SAFE';
           } else {
-            mode = 'AUTO'; // Could check manual_override from device_status
+            mode = isManual ? 'MANUAL' : 'AUTO';
           }
         }
         
@@ -118,7 +139,7 @@ export function useMultiShedData() {
           waterUsage: reading ? Number(reading.water_usage) : null,
           lastReading: reading?.recorded_at || null,
           hsi,
-          hsiLevel: getHSILevel(hsi),
+          hsiLevel,
           // Shared freshness rule: a stale board is offline everywhere in the UI.
           isOnline: isDeviceOnline(device ?? null),
 

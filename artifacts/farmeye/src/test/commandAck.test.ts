@@ -78,4 +78,23 @@ describe('command rejection + backend multi-shed/farm contracts', () => {
     const getRulesBody = src.slice(getRulesStart, src.indexOf('\nexport ', getRulesStart + 1));
     expect(getRulesBody).not.toContain(".eq('user_id',");
   });
+
+  it('useAutomationMode subscribes to realtime farm_settings changes', () => {
+    const src = readFileSync(resolve(root, 'src/hooks/useAutomationMode.ts'), 'utf8');
+    expect(src).toContain("table: 'farm_settings'");
+    expect(src).toContain('postgres_changes');
+  });
+
+  it('ControlPage passes shedId into useCommandProgress', () => {
+    const src = readFileSync(resolve(root, 'src/pages/ControlPage.tsx'), 'utf8');
+    expect(src).toContain('shedId: selectedShedId ?? undefined');
+  });
+
+  it('useMultiShedData uses deriveManualMode and canonical calculateHSI', () => {
+    const src = readFileSync(resolve(root, 'src/hooks/useMultiShedData.ts'), 'utf8');
+    expect(src).toContain('deriveManualMode(');
+    expect(src).toContain('calculateHSI(');
+    expect(src).not.toContain('humidity) * 0.1');
+    expect(src).not.toContain("// Could check manual_override");
+  });
 });

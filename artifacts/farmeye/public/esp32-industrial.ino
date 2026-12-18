@@ -541,6 +541,7 @@ float powerVoltageRMS = 230.0f;
 float lightLux = -1.0f;          // -1 = LDR not detected/disabled
 bool ldrAvailable = false;       // auto-detected at boot
 bool mq135Available = false;     // NH3 (MQ-137/MQ-135) auto-detected at boot on GPIO 34
+bool powerSenseAvailable = false; // ZMPT101B AC voltage module auto-detected at boot on GPIO 35
 
 bool powerOn = true, dht2Available = false;
 bool sensorErrorMode = false;
@@ -1331,6 +1332,20 @@ float addToHumRolling(float v) {
   float s=0; for(int i=0;i<rollingCount;i++) s+=humRollingBuf[i]; return s/rollingCount;
 }
 
+// Auto-detect ZMPT101B AC voltage module on GPIO 35.
+// A powered ZMPT101B biases its output near Vcc/2 (~1600-2500 even during mains outage);
+// a missing/grounded/rail-stuck pin sits near 0 (<500) or 4095 (>3600).
+bool detectPowerSensor() {
+  pinMode(POWER_SENSE_PIN, INPUT);
+  long sum = 0;
+  for (int i = 0; i < 32; i++) {
+    sum += analogRead(POWER_SENSE_PIN);
+    delayMicroseconds(400);
+  }
+  int avg = (int)(sum / 32);
+  return (avg >= 500 && avg <= 3600);
+}
+
 float readPowerVoltageRMS() {
   long sumSq = 0; int dc = 2048;
   for (int i = 0; i < 50; i++) { int s = analogRead(POWER_SENSE_PIN); long v = s - dc; sumSq += v*v; delayMicroseconds(400); }
@@ -1351,6 +1366,12 @@ static unsigned long lowVoltageSince = 0;
 static bool powerFailConfirmed = false;
 
 bool checkPowerFailure() {
+  if (!powerSenseAvailable) {
+    powerVoltageRMS = 230.0f;
+    lowVoltageSince = 0;
+    powerFailConfirmed = false;
+    return false;
+  }
   float v = readPowerVoltageRMS();
   if (isVoltageSpikeDetected(v)) return powerFailConfirmed;
   powerVoltageRMS = v;
@@ -3945,15 +3966,14 @@ void fetchConfig() {
     return;
   }
 
-  HTTPClient http;
+  HTTPClient &http = cloudHttp;
   String url = String(API_URL) + "/config";
-  if (!http.begin(url)) {
+  if (!cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS)) {
     configFetchFailStreak++;
-    Serial.println("⚠️ /config: http.begin() failed — keeping cached safety state");
+    Serial.println("⚠️ /config: cloudHttpBegin() failed — keeping cached safety state");
     return;
   }
   http.addHeader("x-device-token", activeDeviceToken.c_str());
-  http.setTimeout(5000);
   esp_task_wdt_reset();
   attachSignature(http, "");
   int code = http.GET();
@@ -4248,15 +4268,17 @@ void checkCommands() {
           { unsigned long w = millis(); while (millis() - w < 1500) { esp_task_wdt_reset(); yield(); } }
           ESP.restart();
           return; // unreachable but keeps compiler happy
-        } else if (type == "stop_automation") {
+        } else if (type == "stop_automation" || type == "manual_override") {
           // Full manual mode stops comfort automation only. The hard floor,
           // arbiter and emergency survival paths remain active.
           localManualOverride = value;
           localModeChangePending = false;
           manualCommandPending = false;
           if (value) {
+            floorOwned = false;
             Serial.println("✅ MANUAL OVERRIDE ACTIVATED (full manual control enabled)");
           } else {
+            sirenForced = false;
             fanManualOverride = false; fanManualTime = 0;
             heaterManualOverride = false; heaterManualTime = 0;
             foggerManualOverride = false; foggerManualTime = 0;
@@ -4289,6 +4311,11 @@ void checkCommands() {
           }
         } else {
           manualCommandPending = false; // Unknown command type
+          Serial.printf("⚠️ Unknown command type '%s' → ACK success=false\n", type.c_str());
+          if (id.length() > 0) {
+            sendCommandAck(id, lease, false, "unknown_command");
+          }
+          continue;
         }
         if (!cmdApplied) {
           manualCommandPending = false;
@@ -4873,10 +4900,9 @@ void flushOtaTerminalReport() {
       !intervalPassed(now, lastOtaTerminalReportAttempt, 30000UL)) return;
   lastOtaTerminalReportAttempt = now;
 
-  HTTPClient http;
+  HTTPClient &http = cloudHttp;
   String url = "https://hbwfuvqrfgtefozajyfu.supabase.co/functions/v1/ota-firmware-v8?action=boot-report";
-  http.begin(url);
-  http.setTimeout(5000);
+  cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("x-device-token", activeDeviceToken.c_str());
 
@@ -4890,7 +4916,10 @@ void flushOtaTerminalReport() {
   if (!otaTerminalReportSuccess) report["error_message"] = otaTerminalError;
   String payload;
   serializeJson(report, payload);
+  esp_task_wdt_reset();
+  attachSignature(http, payload);
   int code = http.POST(payload);
+  esp_task_wdt_reset();
   String response = http.getString();
   http.end();
 
@@ -5030,14 +5059,14 @@ void checkOTAUpdate() {
     return; // Environment not stable
   }
   
-  HTTPClient http;
+  HTTPClient &http = cloudHttp;
   String url = "https://hbwfuvqrfgtefozajyfu.supabase.co/functions/v1/ota-firmware-v8?action=check&current_version=" + String(FIRMWARE_VERSION);
-  http.begin(url);
+  cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
   http.addHeader("x-device-token", activeDeviceToken.c_str());
-  http.setTimeout(10000);
   esp_task_wdt_reset();
   attachSignature(http, "");
   int code = http.GET();
+  esp_task_wdt_reset();
   if (code == 200) {
     String resp = http.getString();
     DynamicJsonDocument doc(1024);
@@ -5140,7 +5169,8 @@ void performOTAUpdate() {
   // Download firmware
   HTTPClient http;
   http.begin(otaPendingUrl);
-  http.setTimeout(30000);
+  http.setConnectTimeout(CLOUD_CONNECT_TIMEOUT_MS);
+  http.setTimeout(5000);
   esp_task_wdt_reset();
   int code = http.GET();
   
@@ -5373,12 +5403,12 @@ void offlineBufferSync() {
 
   while (sent < total) {
     int batch = min(50, total - sent);
-    HTTPClient http;
+    HTTPClient &http = cloudHttp;
     String url = String(API_URL) + "/sensor-batch";
-    http.begin(url);
+    cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("x-device-token", activeDeviceToken.c_str());
-    http.setTimeout(8000);
+    esp_task_wdt_reset();
 
     DynamicJsonDocument doc(8192);
     JsonArray arr = doc.createNestedArray("readings");
@@ -5620,6 +5650,8 @@ void setup() {
   Serial.printf("🧪 NH3 Sensor: %s\n", mq135Available ? "DETECTED on GPIO 34" : "Not connected (ammonia reported as 0)");
   ldrAvailable = detectLDR();
   Serial.printf("💡 LDR Sensor: %s\n", ldrAvailable ? "DETECTED on GPIO 36" : "Not connected (optional)");
+  powerSenseAvailable = detectPowerSensor();
+  Serial.printf("⚡ ZMPT101B Power Sensor: %s\n", powerSenseAvailable ? "DETECTED on GPIO 35" : "Not connected (power assumed ON)");
 
 
   // --- Persisted safety-engine + sticky mode (MUST precede any relay action) ---
@@ -5809,12 +5841,11 @@ void callBackendSafetyEngine() {
   if (now - safetyEngine.lastSafetyEngineCall < 60000UL) return;
   safetyEngine.markSafetyEngineCalled(now);
 
-  HTTPClient http;
+  HTTPClient &http = cloudHttp;
   String url = String(API_URL) + "/safety-evaluate";
-  http.begin(url);
+  cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("x-device-token", activeDeviceToken.c_str());
-  http.setTimeout(5000);
   esp_task_wdt_reset();
 
   DynamicJsonDocument doc(2048);

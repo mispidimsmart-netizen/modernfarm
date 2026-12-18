@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
+import { useRealtimeInstanceId } from '@/lib/realtimeChannel';
 import { useAuditLog } from './useAuditLog';
 
 export type AutomationMode = 'AUTO' | 'MANUAL';
@@ -9,6 +11,31 @@ export type AutomationMode = 'AUTO' | 'MANUAL';
 export function useAutomationMode() {
   const { user } = useAuth();
   const { selectedFarmId } = useFarmContext();
+  const queryClient = useQueryClient();
+  const rtId = useRealtimeInstanceId();
+
+  useEffect(() => {
+    if (!user || !selectedFarmId) return;
+    const channel = supabase
+      .channel(`automation-mode-${selectedFarmId}-${rtId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'farm_settings',
+          filter: `farm_id=eq.${selectedFarmId}`,
+        },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ['automation_mode'] });
+          queryClient.invalidateQueries({ queryKey: ['farm_settings'] });
+        },
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [user, selectedFarmId, queryClient, rtId]);
 
   return useQuery({
     queryKey: ['automation_mode', user?.id, selectedFarmId],
