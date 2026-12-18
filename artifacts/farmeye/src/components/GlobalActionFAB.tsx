@@ -58,6 +58,8 @@ export function GlobalActionFAB() {
   if (!auth?.user) return null;
   if (HIDDEN_ROUTES.some((r) => location.pathname.startsWith(r))) return null;
 
+  const hasSecondaryFab = location.pathname === '/' || location.pathname === '/farm';
+
   const handleEmergency = () => {
     setOpen(false);
     navigate('/alerts');
@@ -83,7 +85,14 @@ export function GlobalActionFAB() {
   };
 
   return (
-    <div className="fixed right-safe bottom-safe-nav md:bottom-6 z-40">
+    <div
+      className={cn(
+        'fixed right-safe z-40',
+        hasSecondaryFab
+          ? 'bottom-[calc(64px+env(safe-area-inset-bottom)+4.75rem)] md:bottom-24'
+          : 'bottom-safe-nav md:bottom-6'
+      )}
+    >
       {/* Backdrop */}
       <AnimatePresence>
         {open && (

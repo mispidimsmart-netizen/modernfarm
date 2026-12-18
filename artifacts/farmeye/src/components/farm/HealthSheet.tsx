@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { HeartPulse, Skull, Pill, Package, AlertTriangle } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -16,16 +16,23 @@ import { MedicineStockTab } from '@/components/farm/health/MedicineStockTab';
 interface HealthSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialTab?: 'mortality' | 'usage' | 'stock';
 }
 
-export function HealthSheet({ open, onOpenChange }: HealthSheetProps) {
+export function HealthSheet({ open, onOpenChange, initialTab = 'mortality' }: HealthSheetProps) {
   const { language } = useAuth();
   const { canLogDailyData } = usePermissions();
   const { data: mortRecords } = useMortalityRecords();
   const { data: flockInfo } = useFlockInfo();
   const stockSummary = useMedicineStockSummary();
 
-  const [activeTab, setActiveTab] = useState<'mortality' | 'usage' | 'stock'>('mortality');
+  const [activeTab, setActiveTab] = useState<'mortality' | 'usage' | 'stock'>(initialTab);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   const totalMortality = mortRecords?.reduce((s, r) => s + r.count, 0) ?? 0;
   const mortalityRate = mortalityRatePercent(totalMortality, flockInfo?.total_birds);

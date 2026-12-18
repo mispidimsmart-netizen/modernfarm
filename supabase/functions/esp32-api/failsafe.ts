@@ -197,6 +197,7 @@ export async function handleFailsafeSync(
       ].join(', '))
       .eq('farm_id', device.farm_id)
       .eq('shed_id', device.shed_id)
+      .limit(1)
       .maybeSingle();
 
     if (physicalButtonMode === 'AUTO') {
@@ -435,9 +436,13 @@ export async function handleFailsafeSync(
       .limit(1)
       .maybeSingle();
 
-    // Calculate settings version (hash-like for change detection)
-    const settingsVersion = farmSettings ? 
-      (farmSettings.updated_at ? new Date(farmSettings.updated_at).getTime() : 0) : 0;
+    // Calculate settings version across farm settings, lighting schedule, and advanced automation
+    const toMs = (iso?: string | null) => (iso ? new Date(iso).getTime() || 0 : 0);
+    const settingsVersion = Math.max(
+      toMs(farmSettings?.updated_at),
+      toMs(lightingSchedule?.updated_at),
+      toMs(advancedSettings?.updated_at),
+    );
 
     // Determine if ESP32 needs settings update
     const needsSettingsUpdate = (body.cached_settings_version ?? 0) < settingsVersion;

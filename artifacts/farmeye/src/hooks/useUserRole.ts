@@ -50,12 +50,14 @@ export function useUserRole() {
         return { role: 'super_admin' as AppRole, farmOwnerId: user.id };
       }
 
-      // 2. Worker on some farm?
+      // 2. Worker on some farm? (deterministic newest row if multiple)
       const { data: workerRole, error } = await supabase
         .from('user_roles')
         .select('*')
         .eq('user_id', user.id)
         .eq('role', 'worker')
+        .order('created_at', { ascending: false })
+        .limit(1)
         .maybeSingle();
 
       if (error) throw error;
@@ -107,17 +109,19 @@ export function useWorkers() {
 
 export function useWorkerInvitations() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const isOwner = useIsOwner();
 
   return useQuery({
-    queryKey: ['worker_invitations', user?.id],
+    queryKey: ['worker_invitations', user?.id, selectedFarmId],
     queryFn: async (): Promise<WorkerInvitation[]> => {
-      if (!user) return [];
+      if (!user || !selectedFarmId) return [];
 
       const { data, error } = await supabase
         .from('worker_invitations')
         .select('*')
         .eq('farm_owner_id', user.id)
+        .eq('farm_id', selectedFarmId)
         .is('used_at', null)
         .gt('expires_at', new Date().toISOString())
         .order('created_at', { ascending: false });
@@ -125,7 +129,7 @@ export function useWorkerInvitations() {
       if (error) throw error;
       return data || [];
     },
-    enabled: !!user && isOwner,
+    enabled: !!user && isOwner && !!selectedFarmId,
   });
 }
 

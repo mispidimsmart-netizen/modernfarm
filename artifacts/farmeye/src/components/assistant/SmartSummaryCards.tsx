@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion';
 import { Droplets, Fan, Calendar, Bird, TrendingUp, TrendingDown, Minus, Clock } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useRealtimeSensorData, useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
 import { useFarmType } from '@/hooks/useFarmType';
 import { useActiveBatch, useBatchStats } from '@/hooks/useBroilerData';
@@ -23,29 +24,18 @@ interface SummaryCard {
 
 export function SmartSummaryCards() {
   const { language, user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { sensorData, hasRealData } = useRealtimeSensorData();
   const { status: deviceStatus } = useRealtimeDeviceStatus();
   const { isLayer, isBroiler } = useFarmType();
   const { data: activeBatch } = useActiveBatch();
   const batchStats = useBatchStats(activeBatch?.id);
 
-  if (!hasRealData) {
-    return (
-      <div className="rounded-2xl border border-dashed border-border bg-muted/30 p-4 text-center">
-        <p className="text-sm font-medium text-muted-foreground mb-1">
-          📡 {language === 'bn' ? 'সেন্সর ডেটা নেই' : 'No sensor data'}
-        </p>
-        <p className="text-xs text-muted-foreground/80">
-          {language === 'bn' ? 'ESP32 কানেক্ট হলে সারাংশ কার্ড দেখানো হবে' : 'Summary cards will appear when ESP32 connects'}
-        </p>
-      </div>
-    );
-  }
-
-  // Fetch water usage comparison (today vs yesterday)
+  // Hooks MUST run before any early return (Rules of Hooks).
   const { data: waterComparison } = useQuery({
-    queryKey: ['water-comparison', user?.id],
+    queryKey: ['water-comparison', user?.id, selectedFarmId, sensorData.waterUsage],
     queryFn: async () => {
+      if (!selectedFarmId) return null;
       const today = new Date();
       const yesterday = new Date(today);
       yesterday.setDate(yesterday.getDate() - 1);
@@ -57,12 +47,16 @@ export function SmartSummaryCards() {
         supabase
           .from('daily_summary')
           .select('total_water_usage')
+          .eq('farm_id', selectedFarmId)
           .eq('summary_date', todayStr)
+          .limit(1)
           .maybeSingle(),
         supabase
           .from('daily_summary')
           .select('total_water_usage')
+          .eq('farm_id', selectedFarmId)
           .eq('summary_date', yesterdayStr)
+          .limit(1)
           .maybeSingle(),
       ]);
 
@@ -75,7 +69,7 @@ export function SmartSummaryCards() {
 
       return { todayUsage, yesterdayUsage, percentChange };
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId && hasRealData,
     refetchInterval: 60000,
   });
 
@@ -179,6 +173,19 @@ export function SmartSummaryCards() {
 
     return result;
   }, [waterComparison, fanRuntime, farmMode, batchStats, sensorData, isLayer, isBroiler, language]);
+
+  if (!hasRealData) {
+    return (
+      <div className="rounded-2xl border border-dashed border-border bg-muted/30 p-4 text-center">
+        <p className="text-sm font-medium text-muted-foreground mb-1">
+          📡 {language === 'bn' ? 'সেন্সর ডেটা নেই' : 'No sensor data'}
+        </p>
+        <p className="text-xs text-muted-foreground/80">
+          {language === 'bn' ? 'ESP32 কানেক্ট হলে সারাংশ কার্ড দেখানো হবে' : 'Summary cards will appear when ESP32 connects'}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="grid grid-cols-2 gap-3">

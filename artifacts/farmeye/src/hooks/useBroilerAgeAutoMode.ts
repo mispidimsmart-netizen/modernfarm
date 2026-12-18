@@ -145,6 +145,11 @@ export function useBroilerAgeAutoMode(enabled: boolean = true) {
   const lastAppliedProfile = useRef<BroilerAgeProfile | null>(null);
   const lastCheckDay = useRef<number | null>(null);
 
+  useEffect(() => {
+    lastAppliedProfile.current = null;
+    lastCheckDay.current = null;
+  }, [selectedFarmId, activeBatch?.id]);
+
   // Calculate current age
   const rawAgeDays = activeBatch 
     ? Math.floor((Date.now() - new Date(activeBatch.start_date).getTime()) / (24 * 60 * 60 * 1000)) + 1

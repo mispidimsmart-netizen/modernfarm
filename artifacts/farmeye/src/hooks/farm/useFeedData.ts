@@ -30,8 +30,11 @@ export function useAddFeedInventory() {
 
   return useMutation({
     // Stock entry only — the expense is booked on consumption (see src/api/feed.ts).
-    mutationFn: (data: Omit<FeedInventory, 'id' | 'user_id' | 'created_at'>) =>
-      feedApi.insertFeedInventory(data as any, user!.id, selectedFarmId),
+    mutationFn: (data: Omit<FeedInventory, 'id' | 'user_id' | 'created_at'>) => {
+      if (!user) throw new Error('লগইন করা নেই');
+      if (!selectedFarmId) throw new Error('কোনো ফার্ম নির্বাচন করা নেই');
+      return feedApi.insertFeedInventory(data as any, user.id, selectedFarmId);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['feed-inventory'] });
       toast({ title: 'খাদ্য স্টক যোগ হয়েছে' });
@@ -75,7 +78,7 @@ export function useFeedConsumption(days: number = 30) {
   return useQuery({
     queryKey: ['feed-consumption', user?.id, selectedFarmId, days],
     queryFn: () => feedApi.listFeedConsumption(days, selectedFarmId),
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 

@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useRealtimeInstanceId } from '@/lib/realtimeChannel';
+import { isDeviceOnline } from '@/lib/deviceFreshness';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -143,13 +144,17 @@ export function AdminDeviceHealthPanel({ language }: Props) {
         (d.device_name || '').toLowerCase().includes(q),
       );
     }
-    if (filter === 'online') list = list.filter(d => d.is_online);
-    else if (filter === 'offline') list = list.filter(d => !d.is_online);
+    if (filter === 'online') list = list.filter(d => isDeviceOnline(d));
+    else if (filter === 'offline') list = list.filter(d => !isDeviceOnline(d));
     else if (filter === 'failsafe') list = list.filter(d => d.failsafe_mode);
 
     const sorted = [...list];
     if (sort === 'last_seen') {
-      sorted.sort((a, b) => new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime());
+      sorted.sort((a, b) => {
+        const ta = new Date(a.last_seen_at).getTime();
+        const tb = new Date(b.last_seen_at).getTime();
+        return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+      });
     } else if (sort === 'uptime') {
       sorted.sort((a, b) => (b.uptime_seconds ?? 0) - (a.uptime_seconds ?? 0));
     } else if (sort === 'restarts') {
@@ -165,7 +170,7 @@ export function AdminDeviceHealthPanel({ language }: Props) {
     if (!data || data.length === 0) {
       return { avgUptimeH: 0, totalRestarts24h: 0, fwVersions: {} as Record<string, number>, avgWifi: 0, online: 0, offline: 0, failsafe: 0 };
     }
-    const onlineList = data.filter(d => d.is_online);
+    const onlineList = data.filter(d => isDeviceOnline(d));
     const avgUptimeH = onlineList.length
       ? Math.round(onlineList.reduce((s, d) => s + (d.uptime_seconds ?? 0), 0) / onlineList.length / 3600)
       : 0;
@@ -195,7 +200,7 @@ export function AdminDeviceHealthPanel({ language }: Props) {
     const hourAgo = Date.now() - 3600_000;
     return data.filter(d => {
       const lastSeen = new Date(d.last_seen_at).getTime();
-      const isOldOffline = !d.is_online && lastSeen < hourAgo;
+      const isOldOffline = !isDeviceOnline(d) && Number.isFinite(lastSeen) && lastSeen < hourAgo;
       const inFailsafe = !!d.failsafe_mode;
       const manyRestarts = !!d.last_restart_at && new Date(d.last_restart_at).getTime() > dayAgo && (d.restart_count ?? 0) >= 5;
       return isOldOffline || inFailsafe || manyRestarts;
@@ -236,7 +241,7 @@ export function AdminDeviceHealthPanel({ language }: Props) {
     if (!data || data.length === 0) return;
     const headers = ['Farm', 'Device', 'Online', 'LastSeen', 'UptimeH', 'WiFi_dBm', 'Restarts', 'CPU_C', 'FreeMem_KB', 'Power', 'Battery_%', 'Failsafe', 'Firmware', 'LastError'];
     const rows = data.map(d => [
-      d.farm_name || '', d.device_name || '', d.is_online ? 'yes' : 'no',
+      d.farm_name || '', d.device_name || '', isDeviceOnline(d) ? 'yes' : 'no',
       d.last_seen_at,
       d.uptime_seconds ? Math.round(d.uptime_seconds / 3600) : '',
       d.wifi_signal_strength ?? '',
@@ -261,7 +266,7 @@ export function AdminDeviceHealthPanel({ language }: Props) {
 
   const bulkNotifyOffline = useMutation({
     mutationFn: async () => {
-      const offline = (data || []).filter(d => !d.is_online);
+      const offline = (data || []).filter(d => !isDeviceOnline(d));
       if (offline.length === 0) throw new Error(language === 'bn' ? 'কোনো অফলাইন ডিভাইস নেই' : 'No offline devices');
       const userIds = Array.from(new Set(offline.map(d => d.user_id)));
       const rows = userIds.map(uid => ({
@@ -435,7 +440,7 @@ export function AdminDeviceHealthPanel({ language }: Props) {
             <div className="flex items-start justify-between gap-3 mb-2">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 mb-1 flex-wrap">
-                  {device.is_online ? (
+                  {isDeviceOnline(device) ? (
                     <Wifi className="w-4 h-4 text-emerald-400 shrink-0" />
                   ) : (
                     <WifiOff className="w-4 h-4 text-red-400 shrink-0" />
@@ -494,10 +499,12 @@ export function AdminDeviceHealthPanel({ language }: Props) {
               <div className="bg-slate-900/50 rounded-lg px-2 py-1.5">
                 <p className="text-slate-500 text-[10px]">{language === 'bn' ? 'শেষ দেখা' : 'Last seen'}</p>
                 <p className="text-slate-200 font-medium truncate">
-                  {formatDistanceToNow(new Date(device.last_seen_at), {
-                    addSuffix: true,
-                    locale: language === 'bn' ? bn : undefined,
-                  })}
+                  {Number.isFinite(new Date(device.last_seen_at).getTime())
+                    ? formatDistanceToNow(new Date(device.last_seen_at), {
+                        addSuffix: true,
+                        locale: language === 'bn' ? bn : undefined,
+                      })
+                    : '—'}
                 </p>
               </div>
             </div>

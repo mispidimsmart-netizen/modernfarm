@@ -21,19 +21,18 @@ export function useBroilerCostAnalytics() {
   const { data: batchData, isLoading: batchLoading } = useQuery({
     queryKey: ['broiler-batch-analytics', user?.id, selectedFarmId],
     queryFn: async () => {
-      if (!user) return null;
-      // Active batch — scoped to user + selected farm
-      let batchQ = supabase
+      if (!user || !selectedFarmId) return null;
+      // Active batch — strictly scoped to selected farm
+      const { data: batch, error: batchError } = await supabase
         .from('broiler_batches')
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', selectedFarmId)
         .eq('status', 'active')
         .order('created_at', { ascending: false })
-        .limit(1);
-      if (selectedFarmId) batchQ = batchQ.eq('farm_id', selectedFarmId);
-      const { data: batch, error: batchError } = await batchQ.single();
+        .limit(1)
+        .maybeSingle();
 
-      if (batchError && batchError.code !== 'PGRST116') throw batchError;
+      if (batchError) throw batchError;
       if (!batch) return null;
 
       const startDate = new Date(batch.start_date);
@@ -69,29 +68,27 @@ export function useBroilerCostAnalytics() {
         sales: salesResult.data || [],
       };
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 
-  // Expenses for electricity/water/other — scoped by user + farm
+  // Expenses for electricity/water/other — strictly scoped by selected farm
   const { data: expenses } = useQuery({
     queryKey: ['broiler-expenses', user?.id, selectedFarmId],
     queryFn: async () => {
-      if (!user) return [];
+      if (!user || !selectedFarmId) return [];
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-      let q = supabase
+      const { data, error } = await supabase
         .from('expenses')
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', selectedFarmId)
         .gte('expense_date', thirtyDaysAgo.toISOString().split('T')[0]);
-      if (selectedFarmId) q = q.eq('farm_id', selectedFarmId);
-      const { data, error } = await q;
 
       if (error) throw error;
       return data;
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 
   const analytics = calculateBroilerAnalytics(batchData, expenses ?? undefined);

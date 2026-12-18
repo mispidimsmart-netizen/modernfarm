@@ -42,7 +42,7 @@ export function useNotificationPreferences(farmId?: string | null) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (isCancelled?: () => boolean) => {
     if (!user) { setLoading(false); return; }
     setLoading(true);
     const q = supabase
@@ -52,11 +52,18 @@ export function useNotificationPreferences(farmId?: string | null) {
     const { data } = farmId
       ? await q.eq('farm_id', farmId).maybeSingle()
       : await q.is('farm_id', null).maybeSingle();
+    if (isCancelled?.()) return;
     setPrefs((data as any) ?? defaults(user.id, farmId ?? null));
     setLoading(false);
   }, [user, farmId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    void load(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [load]);
 
   const save = useCallback(async (patch: Partial<NotificationPreferences>) => {
     if (!user || !prefs) return;

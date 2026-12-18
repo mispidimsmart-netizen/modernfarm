@@ -9,12 +9,13 @@
  *
  * No settings, no finance, no AI panels — by design.
  */
-import { useState, useContext } from 'react';
-import { Link } from 'react-router-dom';
+import { useState, useContext, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Fan, Flame, Droplets, Lightbulb, Wheat, Skull, LogOut, Lock } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
 import { ShedContext } from '@/hooks/useSheds';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useRealtimeSensorData, useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
 import { useSendDeviceCommand } from '@/hooks/useDeviceCommands';
 import {
@@ -40,17 +41,30 @@ interface RelayConfig {
 }
 
 export function WorkerPage() {
-  const { language } = useAuth();
+  const { language, signOut } = useAuth();
+  const navigate = useNavigate();
   const { currentFarm, selectedFarmId } = useFarmContext();
   const selectedShedId = useContext(ShedContext)?.selectedShedId ?? undefined;
+  const { canChangeHardware } = usePermissions();
   const unlocked = useIsWorkerUnlocked();
   const [version, setVersion] = useState(0); // force re-eval after unlock
   const isUnlocked = unlocked || version > 0; // local override after success
+
+  useEffect(() => {
+    setVersion(0);
+  }, [selectedFarmId]);
 
   const { status: deviceStatus } = useRealtimeDeviceStatus();
   const sendCmd = useSendDeviceCommand();
   const [feedOpen, setFeedOpen] = useState(false);
   const [mortalityOpen, setMortalityOpen] = useState(false);
+
+  const handleOwnerLoginExit = async () => {
+    if (selectedFarmId) lockWorkerDevice(selectedFarmId);
+    setVersion(0);
+    await signOut();
+    navigate('/login');
+  };
 
   if (!selectedFarmId) {
     return (
@@ -148,6 +162,7 @@ export function WorkerPage() {
                   <HoldToConfirmButton
                     onConfirm={() => sendCmd.mutate({ commandType: key, commandValue: target, shedId: selectedShedId })}
                     holdMs={700}
+                    disabled={!canChangeHardware}
                     variant={target ? 'primary' : 'destructive'}
                     label={
                       target
@@ -214,9 +229,9 @@ export function WorkerPage() {
             ? 'কর্মী মোড — সীমিত নিয়ন্ত্রণ। সম্পূর্ণ অ্যাক্সেসের জন্য মালিককে কল করুন।'
             : 'Worker Mode — limited controls. Contact owner for full access.'}
           {' · '}
-          <Link to="/login" className="underline">
+          <button type="button" onClick={handleOwnerLoginExit} className="underline">
             {language === 'bn' ? 'মালিক লগইন' : 'Owner login'}
-          </Link>
+          </button>
         </p>
       </main>
 

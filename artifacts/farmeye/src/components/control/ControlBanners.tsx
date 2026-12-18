@@ -118,7 +118,7 @@ export function ControlModeBanner({
       </div>
       <div className="flex items-center gap-2">
         <Link
-          to="/settings?tab=devices"
+          to="/settings?tab=operation"
           className="text-xs font-medium px-3 py-1.5 rounded-lg bg-muted text-muted-foreground hover:bg-muted/80 transition-colors"
           title={language === 'bn' ? 'সেটিংস থেকে মোড পরিবর্তন করুন' : 'Change mode from Settings'}
         >
@@ -153,13 +153,23 @@ export function ControlModeBanner({
 }
 
 /** Offline-first reassurance footer. */
-export function ControlSafetyFooter({ language }: { language: 'bn' | 'en' }) {
+export function ControlSafetyFooter({
+  language,
+  isManualMode = false,
+}: {
+  language: 'bn' | 'en';
+  isManualMode?: boolean;
+}) {
   return (
     <div className="rounded-xl bg-muted/30 border border-border px-4 py-3 text-center space-y-1">
       <p className="text-xs font-medium text-muted-foreground">
-        🛡️ {language === 'bn'
-          ? 'নেট না থাকলেও খামার চলবে • সমস্ত ম্যানুয়াল অ্যাকশন স্বয়ংক্রিয়ভাবে মেয়াদ শেষ হয়'
-          : 'Farm runs without internet • All manual actions expire automatically'}
+        🛡️ {isManualMode
+          ? (language === 'bn'
+              ? 'নেট না থাকলেও খামার নিরাপদ • ম্যানুয়াল মোডে জরুরি সুরক্ষা বোর্ডে সক্রিয় থাকে'
+              : 'Farm protected even offline • Hardware safety guards remain active in Manual mode')
+          : (language === 'bn'
+              ? 'নেট না থাকলেও খামার চলবে • সমস্ত অস্থায়ী ওভাররাইড স্বয়ংক্রিয়ভাবে মেয়াদ শেষ হয়'
+              : 'Farm runs without internet • All temporary overrides expire automatically')}
       </p>
     </div>
   );

@@ -1,12 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { FarmContext } from '@/context/FarmContext';
+import { ShedContext } from '@/hooks/useSheds';
 import type { FarmOption } from './types';
 
 /**
  * Loads farms (admin selector) and auto-fills credentials (farm/shed/device token)
- * for the current user's farm or the admin-selected farm.
+ * for the current user's active farm/shed or the admin-selected farm.
  */
 export function useFirmwareCredentials(showFarmSelector: boolean) {
+  const ctxFarmId = useContext(FarmContext)?.selectedFarmId ?? null;
+  const shedCtx = useContext(ShedContext);
+  const ctxShedId = shedCtx?.selectedShedId ?? null;
+
   const [allFarms, setAllFarms] = useState<FarmOption[]>([]);
   const [selectedFarmId, setSelectedFarmId] = useState('');
   const [farmId, setFarmId] = useState('');
@@ -54,9 +60,9 @@ export function useFirmwareCredentials(showFarmSelector: boolean) {
     fetchAllFarms();
   }, [showFarmSelector]);
 
-  // Auto-load credentials for the resolved farm
+  // Auto-load credentials for the resolved farm & shed
   useEffect(() => {
-    const fetchCredentials = async (targetFarmId?: string) => {
+    const fetchCredentials = async (targetFarmId?: string, targetShedId?: string | null) => {
       try {
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) return;
@@ -79,17 +85,48 @@ export function useFirmwareCredentials(showFarmSelector: boolean) {
 
         setFarmId(farm.id);
 
-        const { data: sheds } = await supabase.from('sheds').select('id, name').eq('farm_id', farm.id).limit(1);
-        setShedId(sheds?.[0]?.id || '');
-        setShedName(sheds?.[0]?.name || '');
+        let shed: { id: string; name: string } | null = null;
+        if (targetShedId) {
+          const { data: matchedSheds } = await supabase
+            .from('sheds')
+            .select('id, name')
+            .eq('farm_id', farm.id)
+            .eq('id', targetShedId)
+            .limit(1);
+          shed = matchedSheds?.[0] || null;
+        }
+        if (!shed) {
+          const { data: fallbackSheds } = await supabase
+            .from('sheds')
+            .select('id, name')
+            .eq('farm_id', farm.id)
+            .limit(1);
+          shed = fallbackSheds?.[0] || null;
+        }
+        const resolvedShedId = shed?.id || '';
+        setShedId(resolvedShedId);
+        setShedName(shed?.name || '');
 
-        const { data: devices } = await supabase
-          .from('device_tokens')
-          .select('id')
-          .eq('farm_id', farm.id)
-          .eq('is_active', true)
-          .limit(1);
-        const deviceId = devices?.[0]?.id;
+        let deviceId: string | undefined;
+        if (resolvedShedId) {
+          const { data: shedDevices } = await supabase
+            .from('device_tokens')
+            .select('id')
+            .eq('farm_id', farm.id)
+            .eq('shed_id', resolvedShedId)
+            .eq('is_active', true)
+            .limit(1);
+          deviceId = shedDevices?.[0]?.id;
+        }
+        if (!deviceId && !targetShedId) {
+          const { data: farmDevices } = await supabase
+            .from('device_tokens')
+            .select('id')
+            .eq('farm_id', farm.id)
+            .eq('is_active', true)
+            .limit(1);
+          deviceId = farmDevices?.[0]?.id;
+        }
         if (deviceId) {
           const { data: credential, error: credentialError } = await supabase.rpc(
             'get_device_provisioning_token',
@@ -122,9 +159,9 @@ export function useFirmwareCredentials(showFarmSelector: boolean) {
       }
     };
 
-    if (showFarmSelector && selectedFarmId) fetchCredentials(selectedFarmId);
-    else if (!showFarmSelector) fetchCredentials();
-  }, [showFarmSelector, selectedFarmId]);
+    if (showFarmSelector && selectedFarmId) fetchCredentials(selectedFarmId, null);
+    else if (!showFarmSelector) fetchCredentials(ctxFarmId || undefined, ctxShedId);
+  }, [showFarmSelector, selectedFarmId, ctxFarmId, ctxShedId]);
 
   const selectFarm = (id: string) => {
     setSelectedFarmId(id);

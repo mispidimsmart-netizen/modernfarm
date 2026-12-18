@@ -3,7 +3,9 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useSelectedShed, useSheds } from '@/hooks/useSheds';
 import { useAllDeviceHealth } from '@/hooks/useDeviceHealth';
+import { useAutomationMode } from '@/hooks/useAutomationMode';
 import { useLiveSensorData } from '@/hooks/useSensorData';
+import { isDeviceOnline } from '@/lib/deviceFreshness';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
@@ -27,7 +29,7 @@ interface ShedAutomationStatus {
     failsafeMode: boolean;
     lastCloudSync: string | null;
     lastSeen: string | null;
-    mode: 'AUTO' | 'FAIL-SAFE';
+    mode: 'AUTO' | 'FAIL-SAFE' | 'MANUAL';
   } | null;
   sensor: {
     temperature: number;
@@ -46,6 +48,8 @@ export function AutomationEngineDashboard() {
   const { data: sheds } = useSheds();
   const { data: deviceHealth } = useAllDeviceHealth();
   const { selectedShedId } = useSelectedShed();
+  const { data: automationMode } = useAutomationMode();
+  const isManualMode = automationMode === 'MANUAL';
   const sensorData = useLiveSensorData();
 
   const t = {
@@ -57,6 +61,7 @@ export function AutomationEngineDashboard() {
     cloudAdvanced: { bn: 'ক্লাউড অ্যাডভান্সড', en: 'Cloud Advanced' },
     currentMode: { bn: 'বর্তমান মোড', en: 'Current Mode' },
     auto: { bn: 'অটো (ক্লাউড)', en: 'AUTO (Cloud)' },
+    manual: { bn: 'ম্যানুয়াল', en: 'MANUAL' },
     failsafe: { bn: 'ফেইল-সেফ', en: 'FAIL-SAFE' },
     offline: { bn: 'অফলাইন', en: 'Offline' },
     lastSync: { bn: 'শেষ সিংক', en: 'Last Sync' },
@@ -72,6 +77,7 @@ export function AutomationEngineDashboard() {
   // Build per-shed status
   const shedStatuses: ShedAutomationStatus[] = (sheds || []).map(shed => {
     const health = deviceHealth?.find(d => d.shed_id === shed.id);
+    const deviceOnline = isDeviceOnline(health);
     
     // For demo/current sensor data, use the current selected shed's data
     const sensor = shed.id === selectedShedId && sensorData ? {
@@ -98,11 +104,11 @@ export function AutomationEngineDashboard() {
       shedNameEn: shed.name_en,
       isActive: shed.is_active,
       device: health ? {
-        isOnline: health.is_online,
-        failsafeMode: health.failsafe_mode,
+        isOnline: deviceOnline,
+        failsafeMode: !isManualMode && health.failsafe_mode,
         lastCloudSync: health.last_cloud_sync_at,
         lastSeen: health.last_seen_at,
-        mode: health.failsafe_mode ? 'FAIL-SAFE' : 'AUTO',
+        mode: isManualMode ? 'MANUAL' : health.failsafe_mode ? 'FAIL-SAFE' : 'AUTO',
       } : null,
       sensor,
       hsi,
@@ -146,14 +152,26 @@ export function AutomationEngineDashboard() {
           </div>
 
           {/* Dual Execution Badge */}
-          <div className="flex items-center gap-2 p-2 rounded-lg bg-blue-50 dark:bg-blue-900/20 text-sm">
-            <Zap className="h-4 w-4 text-blue-600" />
-            <span className="font-medium text-blue-700 dark:text-blue-300">
-              {t.dualExecution[language]}:
-            </span>
-            <span className="text-blue-600 dark:text-blue-400">
-              {t.esp32Local[language]} + {t.cloudAdvanced[language]}
-            </span>
+          <div className={`flex items-center gap-2 p-2 rounded-lg text-sm ${
+            isManualMode ? 'bg-amber-50 dark:bg-amber-900/20' : 'bg-blue-50 dark:bg-blue-900/20'
+          }`}>
+            <Zap className={`h-4 w-4 ${isManualMode ? 'text-amber-600' : 'text-blue-600'}`} />
+            {isManualMode ? (
+              <span className="font-medium text-amber-700 dark:text-amber-300">
+                {language === 'bn'
+                  ? 'ম্যানুয়াল মোড সক্রিয় — সরাসরি কন্ট্রোল (ESP32 শুধু সাইরেন সতর্কতা দেয়)'
+                  : 'MANUAL Mode Active — Direct Control (ESP32 issues siren warnings only)'}
+              </span>
+            ) : (
+              <>
+                <span className="font-medium text-blue-700 dark:text-blue-300">
+                  {t.dualExecution[language]}:
+                </span>
+                <span className="text-blue-600 dark:text-blue-400">
+                  {t.esp32Local[language]} + {t.cloudAdvanced[language]}
+                </span>
+              </>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -200,6 +218,7 @@ function ShedStatusCard({
   const t = {
     mode: { bn: 'মোড', en: 'Mode' },
     auto: { bn: 'অটো', en: 'AUTO' },
+    manual: { bn: 'ম্যানুয়াল', en: 'MANUAL' },
     failsafe: { bn: 'ফেইল-সেফ', en: 'FAIL-SAFE' },
     offline: { bn: 'অফলাইন', en: 'Offline' },
     noDevice: { bn: 'ডিভাইস নেই', en: 'No Device' },
@@ -211,13 +230,16 @@ function ShedStatusCard({
 
   const getTimeAgo = (dateStr: string | null) => {
     if (!dateStr) return t.never[language];
-    return formatDistanceToNow(new Date(dateStr), {
+    const ts = new Date(dateStr).getTime();
+    if (!Number.isFinite(ts)) return t.never[language];
+    return formatDistanceToNow(new Date(ts), {
       locale: language === 'bn' ? bn : enUS,
       addSuffix: true,
     });
   };
 
   const isFailsafe = status.device?.failsafeMode;
+  const isManual = status.device?.mode === 'MANUAL';
   const isOnline = status.device?.isOnline;
   const hasDevice = status.device !== null;
 
@@ -262,13 +284,15 @@ function ShedStatusCard({
             className={`text-xs ${
               !hasDevice ? 'text-muted-foreground' :
               isFailsafe ? 'border-amber-500 bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300' :
-              isOnline ? 'border-green-500 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' :
-              'text-red-500'
+              !isOnline ? 'text-red-500' :
+              isManual ? 'border-amber-500 bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300' :
+              'border-green-500 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300'
             }`}
           >
             {!hasDevice ? t.noDevice[language] :
              isFailsafe ? t.failsafe[language] :
-             isOnline ? t.auto[language] : t.offline[language]}
+             !isOnline ? t.offline[language] :
+             isManual ? t.manual[language] : t.auto[language]}
           </Badge>
         </div>
 

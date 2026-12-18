@@ -28,9 +28,10 @@ export async function insertFeedInventory(
   userId: string,
   farmId: string | null,
 ) {
+  if (!farmId) throw new Error('কোনো ফার্ম নির্বাচন করা নেই');
   const { data, error } = await supabase
     .from('feed_inventory')
-    .insert({ ...(row as any), user_id: userId, ...(farmId ? { farm_id: farmId } : {}) } as any)
+    .insert({ ...(row as any), user_id: userId, farm_id: farmId } as any)
     .select()
     .single();
   if (error) throw error;
@@ -49,9 +50,12 @@ export async function deleteFeedInventory(id: string): Promise<void> {
 
 /** Weighted-average cost per kg for a feed type across current stock rows. */
 export async function getWeightedAvgCostPerKg(feedType: string, farmId: string | null): Promise<number> {
-  let q = supabase.from('feed_inventory').select('quantity_kg, unit_price').eq('feed_type', feedType);
-  if (farmId) q = q.eq('farm_id', farmId);
-  const { data, error } = await q;
+  if (!farmId) return 0;
+  const { data, error } = await supabase
+    .from('feed_inventory')
+    .select('quantity_kg, unit_price')
+    .eq('feed_type', feedType)
+    .eq('farm_id', farmId);
   if (error || !data || data.length === 0) return 0;
 
   let totalQty = 0;
@@ -68,13 +72,13 @@ export async function getWeightedAvgCostPerKg(feedType: string, farmId: string |
 // ───────────────────────── Consumption ─────────────────────────
 
 export async function listFeedConsumption(days: number, farmId: string | null): Promise<FeedConsumption[]> {
-  let q = supabase
+  if (!farmId) return [];
+  const { data, error } = await supabase
     .from('feed_consumption')
     .select('*')
+    .eq('farm_id', farmId)
     .gte('consumption_date', daysAgoDate(days))
     .order('consumption_date', { ascending: false });
-  if (farmId) q = q.eq('farm_id', farmId);
-  const { data, error } = await q;
   if (error) throw error;
   return data as FeedConsumption[];
 }

@@ -41,13 +41,13 @@ export async function resolveActiveScope(farmId: string): Promise<ActiveScope> {
 // ───────────────────────── Expenses ─────────────────────────
 
 export async function listExpenses(days: number, farmId: string | null): Promise<Expense[]> {
-  let q = supabase
+  if (!farmId) return [];
+  const { data, error } = await supabase
     .from('expenses')
     .select('*')
+    .eq('farm_id', farmId)
     .gte('expense_date', daysAgoDate(days))
     .order('expense_date', { ascending: false });
-  if (farmId) q = q.eq('farm_id', farmId);
-  const { data, error } = await q;
   if (error) throw error;
   return data as Expense[];
 }
@@ -77,13 +77,13 @@ export async function deleteExpense(id: string): Promise<void> {
 // ───────────────────────── Income ─────────────────────────
 
 export async function listIncome(days: number, farmId: string | null): Promise<Income[]> {
-  let q = supabase
+  if (!farmId) return [];
+  const { data, error } = await supabase
     .from('income')
     .select('*')
+    .eq('farm_id', farmId)
     .gte('income_date', daysAgoDate(days))
     .order('income_date', { ascending: false });
-  if (farmId) q = q.eq('farm_id', farmId);
-  const { data, error } = await q;
   if (error) throw error;
   return data as Income[];
 }

@@ -70,7 +70,7 @@ export function useMedicineInventory(days: number = 90) {
       if (error) throw error;
       return (data ?? []) as unknown as MedicineInventory[];
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 
@@ -155,7 +155,7 @@ export function useMedicineUsage(days: number = 30) {
       if (error) throw error;
       return (data ?? []) as unknown as MedicineUsage[];
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 

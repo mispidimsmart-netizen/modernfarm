@@ -24,43 +24,40 @@ export function useSensorDeviceImpact({ userId, selectedFarmId, hours, language,
   const { data: sensors = [], isLoading: loadingSensors } = useQuery({
     queryKey: ['impact-sensors', userId, selectedFarmId, hours],
     queryFn: async () => {
-      if (!userId) return [];
-      let q = supabase
+      if (!userId || !selectedFarmId) return [];
+      const { data, error } = await supabase
         .from('sensor_readings')
         .select('recorded_at, temperature, humidity, ammonia, water_usage, light_lux')
         .match(sensorScope(userId, selectedFarmId))
         .gte('recorded_at', since)
         .order('recorded_at', { ascending: true })
         .limit(2000);
-      const { data, error } = await q;
       if (error) throw error;
       return data || [];
     },
-    enabled: !!userId,
+    enabled: !!userId && !!selectedFarmId,
   });
 
   const { data: deviceCommands = [] } = useQuery({
     queryKey: ['impact-device-cmds', userId, selectedFarmId, hours],
     queryFn: async () => {
-      if (!userId) return [];
+      if (!userId || !selectedFarmId) return [];
 
-      let q1 = supabase
+      const q1 = supabase
         .from('device_commands')
         .select('command_type, command_value, executed_at, created_at, executed')
-        .eq('user_id', userId)
+        .eq('farm_id', selectedFarmId)
         .gte('created_at', since)
         .order('created_at', { ascending: true })
         .limit(2000);
-      if (selectedFarmId) q1 = q1.eq('farm_id', selectedFarmId);
 
-      let q2 = supabase
+      const q2 = supabase
         .from('device_command_log')
         .select('command_type, command_value, sent_at, acked_at, created_at, status')
-        .eq('user_id', userId)
+        .eq('farm_id', selectedFarmId)
         .gte('created_at', since)
         .order('created_at', { ascending: true })
         .limit(2000);
-      if (selectedFarmId) q2 = q2.eq('farm_id', selectedFarmId);
 
       const [r1, r2] = await Promise.all([q1, q2]);
       if (r1.error) throw r1.error;
@@ -90,7 +87,7 @@ export function useSensorDeviceImpact({ userId, selectedFarmId, hours, language,
       }
       return merged.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
     },
-    enabled: !!userId,
+    enabled: !!userId && !!selectedFarmId,
   });
 
   const deviceTimeline = useMemo(() => buildDeviceTimeline(deviceCommands), [deviceCommands]);

@@ -162,13 +162,28 @@ export async function resetFlockInfoIfNoActiveBatch(farmId: string | null): Prom
 
 /** No FK cascade exists — child tables must be cleared before the parent row. */
 export async function deleteBatch(id: string): Promise<void> {
-  await supabase.from('broiler_weights').delete().eq('batch_id', id);
-  await supabase.from('broiler_feed').delete().eq('batch_id', id);
-  await supabase.from('broiler_mortality').delete().eq('batch_id', id);
-  await supabase.from('broiler_sales').delete().eq('batch_id', id);
+  const { data: batchRow, error: fetchErr } = await supabase
+    .from('broiler_batches')
+    .select('farm_id')
+    .eq('id', id)
+    .maybeSingle();
+  if (fetchErr) throw fetchErr;
+
+  const [wRes, fRes, mRes, sRes] = await Promise.all([
+    supabase.from('broiler_weights').delete().eq('batch_id', id),
+    supabase.from('broiler_feed').delete().eq('batch_id', id),
+    supabase.from('broiler_mortality').delete().eq('batch_id', id),
+    supabase.from('broiler_sales').delete().eq('batch_id', id),
+  ]);
+  if (wRes.error) throw wRes.error;
+  if (fRes.error) throw fRes.error;
+  if (mRes.error) throw mRes.error;
+  if (sRes.error) throw sRes.error;
 
   const { error } = await supabase.from('broiler_batches').delete().eq('id', id);
   if (error) throw error;
+
+  await resetFlockInfoIfNoActiveBatch((batchRow as any)?.farm_id ?? null);
 }
 
 /* ------------------------------------------------------------------ weights */

@@ -48,28 +48,34 @@ export function SevenDayForecastCard() {
     enabled: !!selectedFarmId,
     staleTime: 1000 * 60 * 60 * 6, // 6h
     queryFn: async (): Promise<{ forecast: Forecast; generated_at: string }> => {
-      const { data: invoke, error } = await supabase.functions.invoke('ai-forecast-7day', {
-        body: {},
-        method: 'GET' as any,
+      const { data: invoke, error: fnErr } = await supabase.functions.invoke('ai-forecast-7day', {
+        body: { farm_id: selectedFarmId },
       });
-      // Fallback: use raw fetch with farm_id query
-      if (error || !invoke) {
+      if (fnErr || !invoke?.forecast) {
         const session = (await supabase.auth.getSession()).data.session;
         const url = `https://${import.meta.env.VITE_SUPABASE_PROJECT_ID}.supabase.co/functions/v1/ai-forecast-7day?farm_id=${selectedFarmId}`;
         const res = await fetch(url, {
+          method: 'POST',
           headers: {
+            'Content-Type': 'application/json',
             Authorization: `Bearer ${session?.access_token ?? ''}`,
             apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
           },
+          body: JSON.stringify({ farm_id: selectedFarmId }),
         });
         if (!res.ok) throw new Error(`forecast failed: ${res.status}`);
         return res.json();
       }
-      return invoke as any;
+      return invoke as { forecast: Forecast; generated_at: string };
     },
   });
 
   const forecast = data?.forecast;
+  const forecastDays = Array.isArray(forecast?.days) ? forecast.days : [];
+  const avgTempDisplay =
+    forecastDays.length > 0
+      ? `${(forecastDays.reduce((s, d) => s + (Number.isFinite(d.avg_temp) ? d.avg_temp : 0), 0) / forecastDays.length).toFixed(1)}°`
+      : '—';
 
   return (
     <Card className="overflow-hidden border-primary/20">
@@ -124,7 +130,7 @@ export function SevenDayForecastCard() {
 
             {/* 7-day grid */}
             <div className="grid grid-cols-7 gap-1.5">
-              {forecast.days.map((d) => (
+              {forecastDays.map((d) => (
                 <div
                   key={d.day_offset}
                   className="border rounded-md p-1.5 bg-card/60 text-center"
@@ -133,7 +139,7 @@ export function SevenDayForecastCard() {
                   <p className="text-[9px] text-muted-foreground truncate">
                     {dayLabel(d.day_offset, language)}
                   </p>
-                  <p className="text-sm font-bold mt-0.5">{Math.round(d.avg_temp)}°</p>
+                  <p className="text-sm font-bold mt-0.5">{Number.isFinite(d.avg_temp) ? `${Math.round(d.avg_temp)}°` : '—'}</p>
                   <div className="mt-1 flex flex-col gap-0.5 text-[9px]">
                     <Badge
                       variant="outline"
@@ -145,10 +151,10 @@ export function SevenDayForecastCard() {
                             : 'border-emerald-500 text-emerald-600'
                       }`}
                     >
-                      HSI {Math.round(d.hsi_avg)}
+                      HSI {Number.isFinite(d.hsi_avg) ? Math.round(d.hsi_avg) : '—'}
                     </Badge>
                     <span className="text-muted-foreground">
-                      {d.mortality_risk_pct.toFixed(1)}%
+                      {Number.isFinite(d.mortality_risk_pct) ? d.mortality_risk_pct.toFixed(1) : '0.0'}%
                     </span>
                   </div>
                 </div>
@@ -160,17 +166,17 @@ export function SevenDayForecastCard() {
               <Stat
                 icon={<Thermometer className="h-3 w-3" />}
                 label={language === 'bn' ? 'গড় তাপ' : 'Avg Temp'}
-                value={`${(forecast.days.reduce((s, d) => s + d.avg_temp, 0) / forecast.days.length).toFixed(1)}°`}
+                value={avgTempDisplay}
               />
               <Stat
                 icon={<Drumstick className="h-3 w-3" />}
                 label={language === 'bn' ? 'মোট ফিড' : 'Total Feed'}
-                value={`${forecast.days.reduce((s, d) => s + (d.expected_feed_kg ?? 0), 0).toFixed(0)} kg`}
+                value={`${forecastDays.reduce((s, d) => s + (d.expected_feed_kg ?? 0), 0).toFixed(0)} kg`}
               />
               <Stat
                 icon={<Droplets className="h-3 w-3" />}
                 label={language === 'bn' ? 'মোট পানি' : 'Total Water'}
-                value={`${forecast.days.reduce((s, d) => s + (d.expected_water_l ?? 0), 0).toFixed(0)} L`}
+                value={`${forecastDays.reduce((s, d) => s + (d.expected_water_l ?? 0), 0).toFixed(0)} L`}
               />
             </div>
 

@@ -15,6 +15,56 @@ export interface PowerStatusPayload {
   battery_level?: number;
 }
 
+async function claimAndSendImmediatePush(
+  supabase: any,
+  alertId: string | undefined,
+  farmId: string,
+  payload: Record<string, unknown>,
+) {
+  if (!alertId) return;
+  const deliveryKey = `v8:auto:${alertId}:push`;
+  const { data: claimToken, error: claimErr } = await supabase.rpc('claim_v8_alert_delivery', {
+    p_alert_id: alertId,
+    p_farm_id: farmId,
+    p_channel: 'push',
+    p_delivery_key: deliveryKey,
+    p_is_escalation: false,
+  });
+  if (claimErr || typeof claimToken !== 'string') return;
+  try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+    const res = await fetch(`${supabaseUrl}/functions/v1/send-push-notification`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`,
+      },
+      body: JSON.stringify({ ...payload, alert_id: alertId }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = res.ok ? await res.json().catch(() => null) : null;
+    const delivered = res.ok && Number(body?.sent ?? 0) > 0;
+    await supabase.rpc('complete_v8_alert_delivery', {
+      p_delivery_key: deliveryKey,
+      p_claim_token: claimToken,
+      p_status: delivered ? 'sent' : 'failed',
+      p_recipient: null,
+      p_provider_message_id: null,
+      p_error_message: delivered ? null : (res.ok ? 'no_push_delivered' : `push fn ${res.status}`),
+    });
+  } catch (pushError) {
+    console.error('Failed to send push notification:', pushError);
+    await supabase.rpc('complete_v8_alert_delivery', {
+      p_delivery_key: deliveryKey,
+      p_claim_token: claimToken,
+      p_status: 'failed',
+      p_recipient: null,
+      p_provider_message_id: null,
+      p_error_message: pushError instanceof Error ? pushError.message : String(pushError),
+    });
+  }
+}
+
 export async function handlePowerStatus(
   body: PowerStatusPayload,
   supabase: any,
@@ -24,6 +74,12 @@ export async function handlePowerStatus(
   boundShedId: string,
 ) {
   try {
+    if (typeof body?.power_on !== 'boolean') {
+      return new Response(
+        JSON.stringify({ error: 'power_on boolean is required', code: 'INVALID_DATA' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
     const { power_on, power_source = 'mains', battery_level } = body;
 
     // Get device info
@@ -79,7 +135,7 @@ export async function handlePowerStatus(
           console.log(`Power outage started for device ${device.id}`);
           
           // Send initial alert
-          await supabase.from('alerts').insert({
+          const { data: initialAlert } = await supabase.from('alerts').insert({
             user_id: userId,
             farm_id: boundFarmId,
             shed_id: device.shed_id,
@@ -87,28 +143,15 @@ export async function handlePowerStatus(
             severity: 'danger',
             message: 'Power failure detected! Running on backup.',
             message_bn: 'বিদ্যুৎ বিভ্রাট! ব্যাকআপ এ চলছে।',
-          });
+          }).select('id').single();
 
-          // Send push notification
-          try {
-            const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-            await fetch(`${supabaseUrl}/functions/v1/send-push-notification`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`,
-              },
-              body: JSON.stringify({
-                user_id: userId,
-                title: '⚡ বিদ্যুৎ বিভ্রাট!',
-                body: 'Power failure detected. Running on backup power.',
-                severity: 'danger',
-                url: '/alerts',
-              }),
-            });
-          } catch (pushError) {
-            console.error('Failed to send push notification:', pushError);
-          }
+          await claimAndSendImmediatePush(supabase, initialAlert?.id, boundFarmId, {
+            user_id: userId,
+            title: '⚡ বিদ্যুৎ বিভ্রাট!',
+            body: 'Power failure detected. Running on backup power.',
+            severity: 'danger',
+            url: '/alerts',
+          });
         }
       } else {
         // Update ongoing outage with battery level
@@ -119,46 +162,36 @@ export async function handlePowerStatus(
             .eq('id', ongoingOutage.id);
         }
 
-        // Check for critical duration (> 30 minutes) and send critical alert if not already sent
+        // Check for critical duration (> 30 minutes) and send critical alert atomically
         const outageStart = new Date(ongoingOutage.started_at).getTime();
         const durationMinutes = (Date.now() - outageStart) / (1000 * 60);
 
         if (durationMinutes >= 30 && !ongoingOutage.critical_alert_sent) {
-          await supabase
+          const { data: claimedOutages } = await supabase
             .from('power_outages')
             .update({ critical_alert_sent: true })
-            .eq('id', ongoingOutage.id);
+            .eq('id', ongoingOutage.id)
+            .eq('critical_alert_sent', false)
+            .select('id');
 
-          // Send critical alert
-          await supabase.from('alerts').insert({
-            user_id: userId,
-            farm_id: boundFarmId,
-            shed_id: device.shed_id,
-            alert_type: 'power',
-            severity: 'danger',
-            message: `CRITICAL: Power outage for ${Math.round(durationMinutes)} minutes!`,
-            message_bn: `জরুরি: বিদ্যুৎ বিভ্রাট ${Math.round(durationMinutes)} মিনিট!`,
-          });
+          if (claimedOutages && claimedOutages.length > 0) {
+            const { data: critAlert } = await supabase.from('alerts').insert({
+              user_id: userId,
+              farm_id: boundFarmId,
+              shed_id: device.shed_id,
+              alert_type: 'power',
+              severity: 'danger',
+              message: `CRITICAL: Power outage for ${Math.round(durationMinutes)} minutes!`,
+              message_bn: `জরুরি: বিদ্যুৎ বিভ্রাট ${Math.round(durationMinutes)} মিনিট!`,
+            }).select('id').single();
 
-          // Send critical push notification
-          try {
-            const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-            await fetch(`${supabaseUrl}/functions/v1/send-push-notification`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}`,
-              },
-              body: JSON.stringify({
-                user_id: userId,
-                title: '🚨 জরুরি বিদ্যুৎ বিভ্রাট!',
-                body: `Power has been out for ${Math.round(durationMinutes)} minutes!`,
-                severity: 'critical',
-                url: '/alerts',
-              }),
+            await claimAndSendImmediatePush(supabase, critAlert?.id, boundFarmId, {
+              user_id: userId,
+              title: '🚨 জরুরি বিদ্যুৎ বিভ্রাট!',
+              body: `Power has been out for ${Math.round(durationMinutes)} minutes!`,
+              severity: 'danger',
+              url: '/alerts',
             });
-          } catch (pushError) {
-            console.error('Failed to send critical push notification:', pushError);
           }
         }
       }

@@ -190,10 +190,10 @@ export function useEditCompletedLayerBatch() {
       queryClient.invalidateQueries({ queryKey: ['layer-batch-trend'] });
       // SSOT-synced caches (DB trigger updates flock_info → cascade refresh)
       queryClient.invalidateQueries({ queryKey: ['flock-info'] });
-      queryClient.invalidateQueries({ queryKey: ['farm-settings'] });
+      queryClient.invalidateQueries({ queryKey: ['farm_settings'] });
       queryClient.invalidateQueries({ queryKey: ['today-summary'] });
       queryClient.invalidateQueries({ queryKey: ['daily-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['lighting-schedule'] });
+      queryClient.invalidateQueries({ queryKey: ['lighting_schedule'] });
       queryClient.invalidateQueries({ queryKey: ['lighting-curve'] });
       if (result?.queued) {
         toast({

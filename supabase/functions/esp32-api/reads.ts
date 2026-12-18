@@ -196,13 +196,14 @@ export async function getAlerts(
   limit: number,
   unacknowledgedOnly: boolean,
 ) {
+  const safeLimit = Number.isFinite(limit) ? Math.min(100, Math.max(1, Math.trunc(limit))) : 20;
   let query = supabase
     .from('alerts')
     .select('id, alert_type, severity, message, message_bn, acknowledged, created_at')
     .eq('farm_id', farmId)
     .eq('shed_id', shedId)
     .order('created_at', { ascending: false })
-    .limit(Math.min(limit, 100));
+    .limit(safeLimit);
 
   if (unacknowledgedOnly) {
     query = query.eq('acknowledged', false);
@@ -307,11 +308,11 @@ export async function getSystemStatus(
     }
     const { data: pendingCommands } = await pendingCmdQuery;
 
-    // 7. Active Power Outage (if any)
+    // 7. Active Power Outage (if any) — power_outages has user_id & shed_id (no farm_id column)
     let outageQuery = supabase
       .from('power_outages')
       .select('id, started_at, power_source, battery_level_start, is_ongoing')
-      .eq('farm_id', farmId)
+      .eq('user_id', userId)
       .eq('shed_id', shedId)
       .eq('is_ongoing', true)
       .order('started_at', { ascending: false });
@@ -768,15 +769,19 @@ export async function getDeviceConfig(supabase: any, userId: string, shedId: str
       },
 
       // === Temperature Thresholds ===
-      thresholds: {
-        tempMin: settings?.temperature_min ?? (isBroiler ? targetTemp.min : 18),
-        tempMax: settings?.temperature_max ?? (isBroiler ? targetTemp.max : 27),
-        tempFanHigh: isBroiler ? targetTemp.max + 2 : (settings?.fan_high_temp_min ?? 30),
-        humidityMin: settings?.humidity_min ?? 40,
-        humidityMax: settings?.humidity_max ?? 80,
-        ammoniaMax: settings?.ammonia_max ?? (isBroiler ? 20 : 15),
-        ammoniaAlarm: isBroiler ? 30 : 25,
-      },
+      thresholds: (() => {
+        const ammoniaMax = Math.min(190, Number(settings?.ammonia_max ?? (isBroiler ? 20 : 15)));
+        const ammoniaAlarm = Math.min(200, Math.max(isBroiler ? 30 : 25, ammoniaMax + 10));
+        return {
+          tempMin: settings?.temperature_min ?? (isBroiler ? targetTemp.min : 18),
+          tempMax: settings?.temperature_max ?? (isBroiler ? targetTemp.max : 27),
+          tempFanHigh: isBroiler ? targetTemp.max + 2 : (settings?.fan_high_temp_min ?? 30),
+          humidityMin: settings?.humidity_min ?? 40,
+          humidityMax: settings?.humidity_max ?? 80,
+          ammoniaMax,
+          ammoniaAlarm,
+        };
+      })(),
 
       // === HSI (Heat Stress Index) Thresholds ===
       hsi: {

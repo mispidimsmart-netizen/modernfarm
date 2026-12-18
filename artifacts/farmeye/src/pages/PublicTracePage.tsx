@@ -124,7 +124,7 @@ export default function PublicTracePage() {
     return <div className="flex min-h-screen items-center justify-center text-muted-foreground">লোড হচ্ছে…</div>;
   }
 
-  if (!data?.found) {
+  if (!data?.found || !data?.batch) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-2 p-6 text-center">
         <h1 className="text-lg font-semibold">তথ্য পাওয়া যায়নি</h1>
@@ -133,7 +133,7 @@ export default function PublicTracePage() {
     );
   }
 
-  const b = data.batch!;
+  const b = data.batch;
   const feed = data.feed ?? [];
   const medicine = data.medicine ?? [];
   const isLayer = b.kind === 'layer';

@@ -11,6 +11,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { supabase } from '@/integrations/supabase/client';
 import { getRestartReasonLabel, formatUptime } from '@/hooks/useDeviceHealth';
 import {
@@ -64,19 +65,25 @@ export function RestartHistorySheet({
   deviceName,
 }: RestartHistorySheetProps) {
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const dateLocale = language === 'bn' ? bn : enUS;
 
   const { data: logs = [], isLoading } = useQuery({
-    queryKey: ['device_restart_log', user?.id, deviceTokenId],
+    queryKey: ['device_restart_log', selectedFarmId, deviceTokenId],
     queryFn: async () => {
       if (!user) return [];
       let q = supabase
         .from('device_restart_log')
         .select('*')
-        .eq('user_id', user.id)
         .order('occurred_at', { ascending: false })
         .limit(100);
-      if (deviceTokenId) q = q.eq('device_token_id', deviceTokenId);
+      if (deviceTokenId) {
+        q = q.eq('device_token_id', deviceTokenId);
+      } else if (selectedFarmId) {
+        q = q.eq('farm_id', selectedFarmId);
+      } else {
+        q = q.eq('user_id', user.id);
+      }
       const { data, error } = await q;
       if (error) throw error;
       return (data || []) as RestartLogEntry[];
@@ -127,6 +134,7 @@ export function RestartHistorySheet({
                 const reason = getRestartReasonLabel(log.restart_reason);
                 const Icon = reasonIcon(log.restart_reason);
                 const occurred = new Date(log.occurred_at);
+                const validDate = Number.isFinite(occurred.getTime());
                 return (
                   <div
                     key={log.id}
@@ -142,13 +150,15 @@ export function RestartHistorySheet({
                             {language === 'bn' ? reason.labelBn : reason.label}
                           </p>
                           <p className="mt-0.5 text-[11px] opacity-80">
-                            {format(occurred, 'PPp', { locale: dateLocale })}
+                            {validDate ? format(occurred, 'PPp', { locale: dateLocale }) : '—'}
                           </p>
                           <p className="text-[11px] opacity-70">
-                            {formatDistanceToNow(occurred, {
-                              addSuffix: true,
-                              locale: dateLocale,
-                            })}
+                            {validDate
+                              ? formatDistanceToNow(occurred, {
+                                  addSuffix: true,
+                                  locale: dateLocale,
+                                })
+                              : '—'}
                           </p>
                         </div>
                       </div>

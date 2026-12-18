@@ -227,7 +227,7 @@ bool safetyCachedFromNvs = false;            // true if current value came from 
 
 
 // --- Watchdog ---
-#define WDT_TIMEOUT          10  // seconds — single watchdog init (was 10s in SafetyEngine::begin, then 8s in setup)
+#define WDT_TIMEOUT          20  // seconds — single watchdog init (matches SafetyEngine)
 
 // --- Timing (all millis-based, no delay) ---
 #define SENSOR_READ_INTERVAL     5000UL
@@ -561,7 +561,8 @@ bool nh3VentilationConfirmed = false;
 // --- Rolling Averages ---
 float tempRollingBuf[SENSOR_ROLLING_SIZE] = {0};
 float humRollingBuf[SENSOR_ROLLING_SIZE]  = {0};
-int rollingIndex = 0, rollingCount = 0;
+int tempRollingIdx = 0, tempRollingCount = 0;
+int humRollingIdx = 0, humRollingCount = 0;
 float gasReadings[GAS_AVG_SIZE] = {0};
 int gasIndex = 0, gasCount = 0;
 float gasAvg10 = 0.0f;
@@ -573,6 +574,7 @@ unsigned long lastVoltageChangeTime = 0;
 
 // --- Gas Warmup ---
 bool gasWarmupDone = false;
+bool gasFullWarmupDone = false;
 unsigned long gasWarmupStart = 0;
 
 // --- Relay State (single authority) ---
@@ -737,6 +739,7 @@ String backupWifiSSID = "", backupWifiPassword = "";
 bool   wifiUserProvisioned = false;
 bool   wifiPortalActive = false;
 bool   wifiPortalUserRequested = false;   // opened on purpose (double reset) → never auto-closes on WiFi connect
+bool   wifiPortalAutoOpened = false;
 unsigned long wifiPortalStartMs = 0;
 bool   wifiTrialPending = false;
 unsigned long wifiTrialStartMs = 0;
@@ -805,7 +808,7 @@ unsigned long lastStatusLog = 0, lastOnlineCheck = 0;
 unsigned long lastGsmQueueCheck = 0;
 unsigned long onlineDurationSec = 0, offlineDurationSec = 0;
 bool configSynced = false;
-int cachedSettingsVersion = 0;
+int64_t cachedSettingsVersion = 0;
 
 // --- GSM State ---
 bool gsmInitialized = false, gsmNetworkReady = false;
@@ -1249,7 +1252,7 @@ float readHumidityFiltered() {
 
 float readGasFiltered() {
   if (!mq135Available) return 0;   // sensor not connected → no fake ppm from floating ADC pin
-  if (millis() - gasWarmupStart < GAS_WARMUP_DURATION) return 0;
+  if (!gasWarmupDone) return 0;
   float total = 0;
   for (int i = 0; i < 10; i++) { total += analogRead(MQ135_PIN); esp_task_wdt_reset(); delayMicroseconds(500); }
   return total / 10.0f;
@@ -1330,21 +1333,22 @@ float calculateGasMovingAvg(float v) {
 
 float addToTempRolling(float v) {
   if (isnan(v) || v < TEMP_SANITY_MIN || v > TEMP_SANITY_MAX) {
-    if (rollingCount > 0) { float s=0; for(int i=0;i<rollingCount;i++) s+=tempRollingBuf[i]; return s/rollingCount; }
     return NAN;
   }
-  tempRollingBuf[rollingIndex] = v;
-  if (rollingCount < SENSOR_ROLLING_SIZE) rollingCount++;
-  float s=0; for(int i=0;i<rollingCount;i++) s+=tempRollingBuf[i]; return s/rollingCount;
+  tempRollingBuf[tempRollingIdx] = v;
+  tempRollingIdx = (tempRollingIdx + 1) % SENSOR_ROLLING_SIZE;
+  if (tempRollingCount < SENSOR_ROLLING_SIZE) tempRollingCount++;
+  float s=0; for(int i=0;i<tempRollingCount;i++) s+=tempRollingBuf[i]; return s/tempRollingCount;
 }
 
 float addToHumRolling(float v) {
   if (isnan(v) || v < HUMIDITY_SANITY_MIN || v > HUMIDITY_SANITY_MAX) {
-    if (rollingCount > 0) { float s=0; for(int i=0;i<rollingCount;i++) s+=humRollingBuf[i]; return s/rollingCount; }
     return NAN;
   }
-  humRollingBuf[rollingIndex] = v;
-  float s=0; for(int i=0;i<rollingCount;i++) s+=humRollingBuf[i]; return s/rollingCount;
+  humRollingBuf[humRollingIdx] = v;
+  humRollingIdx = (humRollingIdx + 1) % SENSOR_ROLLING_SIZE;
+  if (humRollingCount < SENSOR_ROLLING_SIZE) humRollingCount++;
+  float s=0; for(int i=0;i<humRollingCount;i++) s+=humRollingBuf[i]; return s/humRollingCount;
 }
 
 // Auto-detect ZMPT101B AC voltage module on GPIO 35.
@@ -1525,9 +1529,13 @@ void svlCheckAmmoniaThreshold(float v, float threshold) {
   // MQ-137 needs ~24 hours for full stabilization. During warm-up period,
   // NH3 readings fluctuate wildly and must NOT trigger automation actions.
   // We allow readings to pass through SVL for logging, but block state escalation.
-  if (now - gasWarmupStart < GAS_FULL_WARMUP_MS) {
-    nh3ThresholdBreached = false; nh3ThresholdBreachStart = 0; nh3VentilationConfirmed = false;
-    return; // Skip NH3-based automation during 24h warm-up
+  if (!gasFullWarmupDone) {
+    if (safeElapsed(now, gasWarmupStart) >= GAS_FULL_WARMUP_MS) {
+      gasFullWarmupDone = true;
+    } else {
+      nh3ThresholdBreached = false; nh3ThresholdBreachStart = 0; nh3VentilationConfirmed = false;
+      return; // Skip NH3-based automation during 24h warm-up
+    }
   }
   
   if (v > threshold) {
@@ -1595,7 +1603,6 @@ void sensorManagerTick() {
   bool fullSensorSafety = safetyEngineEnabled || manualAbsolute();
   float tRoll = fullSensorSafety ? addToTempRolling(rawT) : rawT;
   float hRoll = fullSensorSafety ? addToHumRolling(rawH) : rawH;
-  rollingIndex = (rollingIndex + 1) % SENSOR_ROLLING_SIZE;
 
   // Step 3: SVL validation (median filter + spike rejection)
   // Returns lastStableValue if reading is invalid or spike-rejected
@@ -1632,7 +1639,7 @@ void sensorManagerTick() {
   if (fullSensorSafety) svlCheckSensorOffline();
 
   powerOn = !checkPowerFailure();
-  if (!gasWarmupDone && millis() - gasWarmupStart >= GAS_WARMUP_DURATION) gasWarmupDone = true;
+  if (!gasWarmupDone && safeElapsed(millis(), gasWarmupStart) >= GAS_WARMUP_DURATION) gasWarmupDone = true;
 
   calculateWaterFlow();
   if (waterFlow > 0.0f) waterFailureMode = false;
@@ -1720,21 +1727,27 @@ void persistModeState() {
 }
 
 // Called from loop(): only writes when something actually changed (NVS wear).
+// Only track relay targets in NVS when MANUAL mode is active so routine AUTO cycling never wears flash.
 void persistModeStateIfChanged() {
-  static bool  pManual = false, pFan = false, pHeat = false, pAlarm = false;
+  static bool  pManual = false, pModeDirty = false;
+  static bool  pFan = false, pHeat = false, pAlarm = false;
   static bool  pFog = false, pCirc = false, pCeil = false, pSpr = false;
   static int   pLight = -1;
   static String pSpeed = "";
   static bool  primed = false;
-  bool changed = !primed
-    || pManual != localManualOverride
-    || pFan != relayTarget.fan || pHeat != relayTarget.heater
+  bool relayChanged = localManualOverride && (
+       pFan != relayTarget.fan || pHeat != relayTarget.heater
     || pAlarm != relayTarget.alarm || pFog != relayTarget.fogger
     || pCirc != relayTarget.circulationFan || pCeil != relayTarget.ceilingFan
     || pSpr != relayTarget.sprinkler || pLight != targetBrightness
-    || pSpeed != relayTarget.fanSpeed;
+    || pSpeed != relayTarget.fanSpeed);
+  bool changed = !primed
+    || pManual != localManualOverride
+    || pModeDirty != localModeChangePending
+    || relayChanged;
   if (!changed) return;
   pManual = localManualOverride;
+  pModeDirty = localModeChangePending;
   pFan = relayTarget.fan; pHeat = relayTarget.heater; pAlarm = relayTarget.alarm;
   pFog = relayTarget.fogger; pCirc = relayTarget.circulationFan;
   pCeil = relayTarget.ceilingFan; pSpr = relayTarget.sprinkler;
@@ -1772,6 +1785,10 @@ void loadPersistedModeState() {
     relayTarget.fogger = rFog;  relayTarget.circulationFan = rCirc;
     relayTarget.ceilingFan = rCeil; relayTarget.sprinkler = rSpr;
     targetBrightness = constrain(rLight, 0, 100);
+    relayTarget.light = (targetBrightness > 0);
+    lightBrightness = targetBrightness;
+    lightOn = relayTarget.light;
+    digitalWrite(LIGHT_RELAY_PIN, lightOn ? LOW : HIGH);
     Serial.printf("🟡 [MODE] MANUAL restored from NVS → Fan=%s(%s) Heater=%s Alarm=%s Fogger=%s Light=%d%%\n",
       rFan ? "ON" : "OFF", relayTarget.fanSpeed.c_str(), rHeat ? "ON" : "OFF",
       rAlarm ? "ON" : "OFF", rFog ? "ON" : "OFF", targetBrightness);
@@ -2205,8 +2222,10 @@ void automationEngineTick() {
   // ═══════════════════════════════════════════════════════════════
   if (localManualOverride) {
     // Leaving AUTO + !safetyEngineEnabled clears any pending 42°C floor snapshot
-    // so stale intents can never be restored later.
+    // and clears lingering ESM/purge flags so manual mode owns the shed immediately.
     floorOwned = false;
+    emergencySurvivalMode = false;
+    purgeActive = false;
     // Only expire per-device manual flags; no automation runs.
     if (fanManualOverride && fanManualTime > 0 && (millis() - fanManualTime >= MANUAL_OVERRIDE_TIMEOUT)) {
       fanManualOverride = false; fanManualTime = 0;
@@ -2222,10 +2241,14 @@ void automationEngineTick() {
     }
 
     // Danger detection stays alive — for the siren, the display and the app.
-    hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature, temperature2, dht2Available);
+    bool manFloorT2Ok = dht2Available && worstCaseTempFresh;
+    float manFloorT2 = manFloorT2Ok ? (worstCaseMaxTemp + farmConfig.tempOffset) : NAN;
+    hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature, manFloorT2, manFloorT2Ok);
 
     bool dangerNow = hardFloorActive || sensorErrorMode || nh3ThresholdBreached ||
+                     !powerOn ||
                      safetyEngine.lastResult.forceFanOn ||
+                     safetyEngine.lastResult.forceAlarmOn ||
                      currentState >= STATE_DANGER;
 
     // Siren is the only automatic output in manual mode.
@@ -2282,13 +2305,16 @@ void automationEngineTick() {
   // ════ ALWAYS-ON HARD FLOOR (works even when safety engine OFF) ════
   // If actual temperature exceeds HARD_FLOOR_TEMP_C, force fan + alarm ON.
   // This is the minimum livestock-protection guarantee in every firmware build.
-  hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature, temperature2, dht2Available);
+  bool autoFloorT2Ok = dht2Available && worstCaseTempFresh;
+  float autoFloorT2 = autoFloorT2Ok ? (worstCaseMaxTemp + farmConfig.tempOffset) : NAN;
+  hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature, autoFloorT2, autoFloorT2Ok);
 
   auto enforceAutoSafetyArbiter = [&]() {
     if (hardFloorActive) {
       requestFan(true, "HIGH");
       requestAlarm(true);
     }
+    if (safetyEngine.lastResult.forceAlarmOn)   requestAlarm(true);
     if (safetyEngine.lastResult.forceFanOn)     requestFan(true, "HIGH");
     if (safetyEngine.lastResult.forceHeaterOff) requestHeater(false);
     if (safetyEngine.lastResult.forceHeaterOn && !safetyEngine.lastResult.forceHeaterOff) {
@@ -2456,22 +2482,14 @@ void runControlLogic() {
   } else {
     controlLighting();
   }
-
-  // Water monitoring
-  waterFlowTick();
-  if (waterFailureMode) {
-    gsmQueueAlert("water", "💧 No water flow for 6+ hours!");
-  }
-
-  // Power alerts
-  if (!powerOn) {
-    gsmQueueAlert("power", "🔌 Power outage detected! Voltage=" + String(powerVoltageRMS, 0) + "V");
-  }
 }
 
 // --- Module B: Heater Control (gated by hysteresis timing) ---
 void advancedHeaterControl() {
-  if (!heaterSettings.enabled) return;
+  if (!heaterSettings.enabled) {
+    if (!heaterManualOverride && heaterOn) requestHeater(false);
+    return;
+  }
   if (heaterManualOverride && temperature <= heaterSettings.safetyMaxTemp) {
     if (heaterManualTime > 0 && (millis() - heaterManualTime >= MANUAL_OVERRIDE_TIMEOUT)) {
       heaterManualOverride = false; heaterManualTime = 0;
@@ -2481,7 +2499,7 @@ void advancedHeaterControl() {
   
   // Use hysteresis result instead of raw threshold comparison
   // This enforces 60s min ON/OFF timing to prevent relay chattering
-  if (hystHeater.activeStageLevel > 0 && !heaterOn) {
+  if (hystHeater.activeStageLevel > 0 && !heaterOn && safetyEngine.isHeaterAllowed()) {
     requestHeater(true);
   } else if (hystHeater.activeStageLevel == 0 && heaterOn) {
     requestHeater(false);
@@ -2490,7 +2508,11 @@ void advancedHeaterControl() {
 
 // --- Module C: Fogger ---
 void foggerControl() {
-  if (!foggerSettings.enabled) return;
+  if (!foggerSettings.enabled) {
+    if (!foggerManualOverride && (foggerActive || foggerOn)) requestFogger(false);
+    foggerActive = false; foggerInSpray = false;
+    return;
+  }
   // ═══ FULL MANUAL MODE: skip automation entirely ═══
   if (localManualOverride) return;
   if (foggerManualOverride) {
@@ -2659,11 +2681,17 @@ void ceilingFanControl() {
 
 // --- Module A: Minimum Ventilation ---
 void checkMinimumVentilation() {
-  if (!minVentSettings.enabled) return;
+  if (!minVentSettings.enabled) {
+    if (minVentActive || minVentInCycle) {
+      minVentActive = false; minVentInCycle = false;
+      if (!fanManualOverride) requestFan(false, "OFF");
+    }
+    return;
+  }
   if (temperature >= minVentSettings.tempThreshold) { minVentActive = false; return; }
   minVentActive = true;
   unsigned long now = millis();
-  if (ammonia > rules.ammoniaAlarm || (ammonia > rules.ammoniaFan && nh3VentilationConfirmed)) {
+  if (nh3VentilationConfirmed && (ammonia > rules.ammoniaAlarm || ammonia > rules.ammoniaFan)) {
     requestFan(true, "HIGH"); return;
   }
   if (minVentSettings.ceilingFanAlwaysOn && !circulationFanManualOverride) requestCirculationFan(true);
@@ -3046,17 +3074,16 @@ void checkPowerRecoveryPurge() {
 }
 
 // --- NVS Power Tracking ---
-// Writes current millis-based timestamp to NVS every 30s so on reboot
-// we can compute real outage duration.
+// Writes boot alive marker once after stabilizing mode completes so outage
+// detection still works across reboots without wearing out NVS flash.
 void nvsWriteAliveTimestamp() {
-  unsigned long now = millis();
-  if (now - lastNvsHeartbeat < NVS_HEARTBEAT_INTERVAL) return;
-  lastNvsHeartbeat = now;
-  
+  if (stabilizingMode) return;
+  static bool nvsBootMarked = false;
+  if (nvsBootMarked) return;
+  nvsBootMarked = true;
+
   preferences.begin(NVS_HEARTBEAT_NS, false);
-  // Store seconds since boot as a monotonic alive marker
-  // Combined with restart detection, gives real outage duration
-  preferences.putULong("alive_sec", now / 1000UL);
+  preferences.putULong("alive_sec", 1);
   preferences.putBool("clean_flag", true); // Mark as running
   preferences.end();
 }
@@ -3206,18 +3233,29 @@ void gsmProcessQueue() {
   }
   if (WiFi.status() == WL_CONNECTED && currentState != STATE_EMERGENCY && currentState != STATE_SENSOR_FAIL && !hasUrgentPowerAlert && !powerFailConfirmed) return;
 
+  static int nextRecipient = 0;
   for (int i = 0; i < MAX_GSM_QUEUE; i++) {
     if (!gsmQueue[i].pending) continue;
-    bool anySent = false;
-    for (int p = 0; p < phoneNumberCount; p++) {
-      if (phoneNumbers[p].length() > 0) {
-        if (gsmSendSMS(phoneNumbers[p], gsmQueue[i].message)) anySent = true;
-        esp_task_wdt_reset();
-      }
+    if (phoneNumberCount <= 0) {
+      nextRecipient = 0;
+      gsmQueue[i].pending = false;
+      return;
     }
-    gsmQueue[i].pending = false;
-    if (anySent) lastSmsSentTime = millis();
-    return; // Process one alert per tick (non-blocking)
+    while (nextRecipient < phoneNumberCount && phoneNumbers[nextRecipient].length() == 0) {
+      nextRecipient++;
+    }
+    if (nextRecipient < phoneNumberCount) {
+      if (gsmSendSMS(phoneNumbers[nextRecipient], gsmQueue[i].message)) {
+        lastSmsSentTime = millis();
+      }
+      esp_task_wdt_reset();
+      nextRecipient++;
+    }
+    if (nextRecipient >= phoneNumberCount) {
+      nextRecipient = 0;
+      gsmQueue[i].pending = false;
+    }
+    return; // Send at most one recipient per tick so loop() stays well below WDT timeout
   }
 }
 
@@ -3700,6 +3738,7 @@ void applyCloudFarmType(const String& ft) {
     if (isLayer()) loadLayerRules(); else loadBroilerRules();
     Serial.printf("🐔 Farm profile switched from cloud → %s\n", getFarmTypeStr().c_str());
   }
+  safetyEngine.setBroilerMode(isBroiler());
 }
 
 static bool configNumberIn(JsonObject obj, const char* key, float lo, float hi) {
@@ -3952,7 +3991,7 @@ void handleCloudResponse(String response) {
   if (doc.containsKey("lighting_schedule")) applyLightingObject(doc["lighting_schedule"]);
   if (doc.containsKey("lighting")) applyLightingObject(doc["lighting"]);
   if (doc.containsKey("settings_version")) {
-    cachedSettingsVersion = doc["settings_version"].as<unsigned long>();
+    cachedSettingsVersion = doc["settings_version"].as<int64_t>();
   }
   if (doc.containsKey("farm_type")) applyCloudFarmType(doc["farm_type"].as<String>());
   // Bird age MUST be resolved before settings/thresholds so loadBroilerRules() never overwrites cloud rules.
@@ -3963,10 +4002,10 @@ void handleCloudResponse(String response) {
   }
   if (doc.containsKey("settings")) applyFarmSettingsObject(doc["settings"]);
   if (doc.containsKey("advanced_automation")) applyAdvancedAutomationObject(doc["advanced_automation"]);
-  // ═══ Water flow sensor calibration from cloud ═══
+  // ═══ Water flow sensor calibration from cloud (diff-checked to save NVS wear) ═══
   if (doc.containsKey("water_pulses_per_liter")) {
     float newCal = doc["water_pulses_per_liter"].as<float>();
-    if (newCal >= 100.0f && newCal <= 2000.0f) {  // Sanity check
+    if (newCal >= 100.0f && newCal <= 2000.0f && fabs(newCal - waterPulsesPerLiter) > 0.01f) {
       waterPulsesPerLiter = newCal;
       preferences.begin("water_cal", false);
       preferences.putFloat("ppl", waterPulsesPerLiter);
@@ -3976,14 +4015,23 @@ void handleCloudResponse(String response) {
   }
   if (doc.containsKey("sms_settings")) {
     JsonObject sms = doc["sms_settings"];
-    smsEnabled = sms["enabled"] | true;
-    smsCooldownMs = (sms["cooldown_minutes"] | 30) * 60000UL;
+    bool nextEnabled = sms["enabled"] | true;
+    unsigned long nextCooldown = (sms["cooldown_minutes"] | 30) * 60000UL;
+    bool smsChanged = (nextEnabled != smsEnabled) || (nextCooldown != smsCooldownMs);
+    smsEnabled = nextEnabled;
+    smsCooldownMs = nextCooldown;
     if (sms.containsKey("phone_numbers")) {
       JsonArray phones = sms["phone_numbers"];
-      phoneNumberCount = min((int)phones.size(), MAX_PHONE_NUMBERS);
-      for (int i = 0; i < phoneNumberCount; i++) phoneNumbers[i] = phones[i].as<String>();
+      int nextCount = min((int)phones.size(), MAX_PHONE_NUMBERS);
+      if (nextCount != phoneNumberCount) smsChanged = true;
+      for (int i = 0; i < nextCount; i++) {
+        String ph = phones[i].as<String>();
+        if (i >= phoneNumberCount || phoneNumbers[i] != ph) smsChanged = true;
+        phoneNumbers[i] = ph;
+      }
+      phoneNumberCount = nextCount;
     }
-    saveSmsSettings();
+    if (smsChanged) saveSmsSettings();
   }
 }
 
@@ -4222,10 +4270,10 @@ void fetchConfig() {
 }
 
 void checkCommands() {
-  if (!wifiConnected || emergencySurvivalMode) return;
+  if (!wifiConnected || (emergencySurvivalMode && !localManualOverride)) return;
   HTTPClient &http = cloudHttp;
   String url = String(API_URL) + "/commands";
-  cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS);
+  if (!cloudHttpBegin(url, CLOUD_RESPONSE_TIMEOUT_MS)) return;
   http.addHeader("x-device-token", activeDeviceToken.c_str());
   esp_task_wdt_reset();
   attachSignature(http, "");
@@ -4342,7 +4390,10 @@ void checkCommands() {
             floorOwned = false;
             Serial.println("✅ MANUAL OVERRIDE ACTIVATED (full manual control enabled)");
           } else {
-            sirenForced = false;
+            if (sirenForced) {
+              requestAlarm(snapAlarm);
+              sirenForced = false;
+            }
             fanManualOverride = false; fanManualTime = 0;
             heaterManualOverride = false; heaterManualTime = 0;
             foggerManualOverride = false; foggerManualTime = 0;
@@ -4364,6 +4415,10 @@ void checkCommands() {
           newSsid.trim();
           if (newSsid.length() == 0) {
             Serial.println("⚠️ set_wifi received without SSID — ignored");
+            if (id.length() > 0) {
+              sendCommandAck(id, lease, false, "missing_ssid");
+            }
+            continue;
           } else {
             if (id.length() > 0) {
               sendCommandAck(id, lease, true, "");
@@ -4373,6 +4428,15 @@ void checkCommands() {
             applyNewWifiCredentials(newSsid, newPass, "cloud_command");
             continue;
           }
+        } else if (type == "ota_check") {
+          manualCommandPending = false;
+          Serial.println("🔄 Remote ota_check command received");
+          if (id.length() > 0) {
+            sendCommandAck(id, lease, true, "");
+            if (cri.length() > 0) recordAppliedCommand(cri);
+          }
+          checkOTAUpdate();
+          continue;
         } else {
           manualCommandPending = false; // Unknown command type
           Serial.printf("⚠️ Unknown command type '%s' → ACK success=false\n", type.c_str());
@@ -4716,26 +4780,28 @@ void startWifiPortal(const char* reason) {
   String ap = wifiPortalApSsid();
   WiFi.softAP(ap.c_str(), WIFI_PORTAL_AP_PASSWORD);
   WiFi.scanNetworks(true);   // async scan so the portal can list nearby networks
-  if (wifiPortalServer == nullptr) wifiPortalServer = new WebServer(80);
-  wifiPortalServer->on("/", HTTP_GET, []() {
-    wifiPortalServer->send(200, "text/html; charset=utf-8", wifiPortalPage(""));
-  });
-  wifiPortalServer->on("/save", HTTP_POST, []() {
-    String ssid = wifiPortalServer->arg("ssid");
-    String pass = wifiPortalServer->arg("pass");
-    ssid.trim();
-    if (ssid.length() == 0) {
+  if (wifiPortalServer == nullptr) {
+    wifiPortalServer = new WebServer(80);
+    wifiPortalServer->on("/", HTTP_GET, []() {
+      wifiPortalServer->send(200, "text/html; charset=utf-8", wifiPortalPage(""));
+    });
+    wifiPortalServer->on("/save", HTTP_POST, []() {
+      String ssid = wifiPortalServer->arg("ssid");
+      String pass = wifiPortalServer->arg("pass");
+      ssid.trim();
+      if (ssid.length() == 0) {
+        wifiPortalServer->send(200, "text/html; charset=utf-8",
+          wifiPortalPage("ওয়াইফাই নাম দিতে হবে।"));
+        return;
+      }
       wifiPortalServer->send(200, "text/html; charset=utf-8",
-        wifiPortalPage("ওয়াইফাই নাম দিতে হবে।"));
-      return;
-    }
-    wifiPortalServer->send(200, "text/html; charset=utf-8",
-      wifiPortalPage("সেভ হয়েছে — কন্ট্রোলার এখন <b>" + htmlEscape(ssid) + "</b> এ যুক্ত হচ্ছে।"));
-    applyNewWifiCredentials(ssid, pass, "setup_portal");
-  });
-  wifiPortalServer->onNotFound([]() {
-    wifiPortalServer->send(200, "text/html; charset=utf-8", wifiPortalPage(""));
-  });
+        wifiPortalPage("সেভ হয়েছে — কন্ট্রোলার এখন <b>" + htmlEscape(ssid) + "</b> এ যুক্ত হচ্ছে।"));
+      applyNewWifiCredentials(ssid, pass, "setup_portal");
+    });
+    wifiPortalServer->onNotFound([]() {
+      wifiPortalServer->send(200, "text/html; charset=utf-8", wifiPortalPage(""));
+    });
+  }
   wifiPortalServer->begin();
   Serial.printf("🛠️ WiFi setup hotspot OPEN: SSID=[%s] pass=[%s] → http://192.168.4.1 (reason=%s)\n",
                 ap.c_str(), WIFI_PORTAL_AP_PASSWORD, reason);
@@ -4802,7 +4868,15 @@ bool compareVersions(String current, String target) {
   int cM=0,cN=0,cP=0, tM=0,tN=0,tP=0;
   sscanf(current.c_str(), "%d.%d.%d", &cM,&cN,&cP);
   sscanf(target.c_str(), "%d.%d.%d", &tM,&tN,&tP);
-  if (tM!=cM) return tM>cM; if (tN!=cN) return tN>cN; return tP>cP;
+  if (tM!=cM) return tM>cM;
+  if (tN!=cN) return tN>cN;
+  if (tP!=cP) return tP>cP;
+  // Same X.Y.Z: a prerelease current (e.g. 8.9.3-manual-absolute) is older than final 8.9.3.
+  int cDash = current.indexOf('-');
+  int tDash = target.indexOf('-');
+  if (cDash >= 0 && tDash < 0) return true;
+  if (cDash >= 0 && tDash >= 0) return target.substring(tDash + 1) > current.substring(cDash + 1);
+  return false;
 }
 
 uint32_t calculateCRC32(uint8_t* data, size_t len) {
@@ -5018,7 +5092,7 @@ void validateBootPartition() {
       // 1. Credentials loaded (NVS intact)
       // 2. Sufficient free heap (no memory corruption)
       // 3. Sensors respond (hardware compatibility)
-      bool credOk = (activeDeviceToken.length() >= 10);
+      bool credOk = (activeDeviceToken.length() >= 10 && activeDeviceToken != "YOUR_DEVICE_TOKEN");
       bool heapOk = (ESP.getFreeHeap() >= 20000);
       bool sensorOk = !isnan(dht.readTemperature());
       
@@ -5277,16 +5351,25 @@ void performOTAUpdate() {
     
     // ═══════════════════════════════════════════════════════════
     // INV-5: OTA CANNOT PAUSE SAFETY LOOP
-    // Read a fresh sensor value and run safety arbiter check.
-    // If lethal condition detected → ABORT OTA immediately.
+    // Read a fresh sensor value (throttled to DHT22 2s cadence) and run
+    // safety arbiter check. If lethal condition detected → ABORT OTA.
     // ═══════════════════════════════════════════════════════════
-    float otaTemp = dht.readTemperature();
-    float otaTemp2 = dht2Available ? dht2.readTemperature() : NAN;
-    bool otaSensorOk = !isnan(otaTemp) || !isnan(otaTemp2);
-    float otaHot = !isnan(otaTemp) && !isnan(otaTemp2) ? max(otaTemp, otaTemp2)
-                 : (!isnan(otaTemp) ? otaTemp : otaTemp2);
-    if (!isnan(otaHot)) otaHot += farmConfig.tempOffset;
-    if (safetyEngine.otaSafetyCheck(otaHot, otaSensorOk)) {
+    static float otaCachedHot = NAN, otaCachedCold = NAN;
+    static bool otaCachedOk = false;
+    static unsigned long lastOtaSensorRead = 0;
+    if (lastOtaSensorRead == 0 || safeElapsed(millis(), lastOtaSensorRead) >= 2000UL) {
+      lastOtaSensorRead = millis();
+      float otaTemp = dht.readTemperature();
+      float otaTemp2 = dht2Available ? dht2.readTemperature() : NAN;
+      otaCachedOk = !isnan(otaTemp) || !isnan(otaTemp2);
+      otaCachedHot = !isnan(otaTemp) && !isnan(otaTemp2) ? max(otaTemp, otaTemp2)
+                   : (!isnan(otaTemp) ? otaTemp : otaTemp2);
+      otaCachedCold = !isnan(otaTemp) && !isnan(otaTemp2) ? min(otaTemp, otaTemp2)
+                    : (!isnan(otaTemp) ? otaTemp : otaTemp2);
+      if (!isnan(otaCachedHot)) otaCachedHot += farmConfig.tempOffset;
+      if (!isnan(otaCachedCold)) otaCachedCold += farmConfig.tempOffset;
+    }
+    if (safetyEngine.otaSafetyCheck(otaCachedHot, otaCachedOk, otaCachedCold)) {
       Serial.println("🔴 OTA ABORTED: Safety invariant violated during download");
       esp_ota_abort(otaHandle);
       otaInProgress = false; otaStatus = "safety_abort";
@@ -5616,9 +5699,15 @@ void setup() {
 
 
   // --- Credentials ---
-  // ALWAYS provision from hardcoded on boot to ensure latest values are used
-  // This prevents stale NVS credentials from blocking WiFi connection
+#if USE_HARDCODED_TOKEN
   provisionFromHardcoded();
+#else
+  if (isNVSProvisioned()) {
+    loadCredentialsFromNVS();
+  } else {
+    provisionFromHardcoded();
+  }
+#endif
   // Double RESET press within ~8s opens the WiFi setup hotspot on demand.
   checkDoubleResetPortalRequest();
   loadOtaTerminalState();
@@ -5793,6 +5882,8 @@ void setup() {
   // --- Farm Profile ---
   EEPROM.begin(EEPROM_SIZE);
   loadFarmProfile();
+  safetyEngine.setBroilerMode(isBroiler());
+  if (farmConfig.chickAgeDays > 0) safetyEngine.ageValidation.lastAcceptedAge = farmConfig.chickAgeDays;
   if (sensorOK) temperature = testT + farmConfig.tempOffset;
   if (isBroiler()) { loadAgeTickTime(); lastAgeIncreaseMillis = millis(); }
   if (isLayer()) loadLayerRules(); else loadBroilerRules();
@@ -5934,7 +6025,11 @@ void callBackendSafetyEngine() {
   doc["water_usage"] = waterFlow;
   if (ldrAvailable) doc["light_lux"] = lightLux;
   doc["nh3_sensor_present"] = mq135Available;
-  doc["temperature_sensor2"] = dht2Available ? temperature2 : (float)NAN;
+  if (dht2Available && !isnan(temperature2)) {
+    doc["temperature_sensor2"] = temperature2;
+  } else {
+    doc["temperature_sensor2"] = nullptr;
+  }
   doc["worst_case_max_temp"] = worstCaseMaxTemp;
   doc["worst_case_min_temp"] = worstCaseMinTemp;
   doc["fan_on"] = fanOn;
@@ -5954,7 +6049,7 @@ void callBackendSafetyEngine() {
   doc["heater_effect_failures"] = heaterEffectFailures;
   doc["thermal_model_plausible"] = thermalModelPlausible;
   doc["thermal_model_deviation"] = thermalModelDeviation;
-  doc["uptime_ms"] = (int)now;
+  doc["uptime_ms"] = (uint64_t)now;
   doc["reboot_heater_locked"] = safetyEngine.isHeaterLocked();
   doc["reboot_vent_purge_active"] = safetyEngine.isVentPurgeActive();
   doc["reboot_nh3_muted"] = safetyEngine.isNH3AlertMuted();
@@ -5988,7 +6083,7 @@ void recordForensicEntry(String eventType, String eventDetail) {
   
   HTTPClient &http = cloudHttp;
   String url = String(API_URL) + "/forensic-log";
-  cloudHttpBegin(url, 3000);
+  if (!cloudHttpBegin(url, 3000)) return;
   http.addHeader("Content-Type", "application/json");
   http.addHeader("x-device-token", activeDeviceToken.c_str());
   esp_task_wdt_reset();
@@ -5997,7 +6092,7 @@ void recordForensicEntry(String eventType, String eventDetail) {
   doc["farm_id"] = activeFarmId;
   doc["shed_id"] = activeShedId;
   doc["system_state"] = stateNames[currentState];
-  doc["uptime_ms"] = (long)millis();
+  doc["uptime_ms"] = (uint64_t)millis();
   
   // Requested relay state (what software wanted)
   doc["requested_fan"] = relayTarget.fan;
@@ -6036,7 +6131,11 @@ void recordForensicEntry(String eventType, String eventDetail) {
   
   // Environment snapshot
   doc["temperature"] = temperature;
-  doc["temperature2"] = dht2Available ? temperature2 : (float)NAN;
+  if (dht2Available && !isnan(temperature2)) {
+    doc["temperature2"] = temperature2;
+  } else {
+    doc["temperature2"] = nullptr;
+  }
   doc["worst_case_max_temp"] = worstCaseMaxTemp;
   doc["worst_case_min_temp"] = worstCaseMinTemp;
   doc["humidity"] = humidity;
@@ -6343,8 +6442,9 @@ void loop() {
   if (!doubleResetCleared && now > 8000UL) { clearDoubleResetFlag(); doubleResetCleared = true; }
   wifiPortalTick();
   checkWifiTrial();
-  if (!wifiPortalActive && !wifiConnected && wifiDownSince != 0 &&
+  if (!wifiPortalAutoOpened && !wifiPortalActive && !wifiConnected && wifiDownSince != 0 &&
       (now - wifiDownSince) > WIFI_PORTAL_OFFLINE_MS) {
+    wifiPortalAutoOpened = true;
     startWifiPortal("offline_2min");
   }
 
@@ -6386,6 +6486,7 @@ void loop() {
       // latest safety_engine_enabled from cloud overrides the NVS cache —
       // do NOT wait the full CONFIG_FETCH_INTERVAL (up to 60s of stale state).
       if (wifiConnected) {
+        wifiPortalAutoOpened = false;
         Serial.println("🔄 WiFi reconnected → forcing immediate /config sync (safety_engine_enabled)");
         fetchConfig();
         lastConfigFetch = millis();
@@ -6394,6 +6495,7 @@ void loop() {
   } else if (!wifiConnected) {
     // Edge: link came back without our reconnect attempt (autoReconnect)
     wifiConnected = true;
+    wifiPortalAutoOpened = false;
     wifiFailStreak = 0; wifiBackoffMs = WIFI_BACKOFF_MIN_MS; wifiDownSince = 0;
     Serial.println("🔄 WiFi link restored (auto) → forcing immediate /config sync");
     fetchConfig();
@@ -6404,13 +6506,20 @@ void loop() {
   // SAFETY ARBITER: Runs every 500ms in BOTH Auto and Manual mode.
   // In MANUAL mode it still evaluates INV-1..INV-8 and raises the siren
   // + cloud alerts, but it NEVER drives a relay — manual is absolute.
+  // Pass calibrated single-sensor extremes so dual-sensor averaging never masks
+  // localized overheat or lethal cold.
   // ═══════════════════════════════════════════════════════════════
+  float arbiterAltTemp = NAN;
+  bool arbiterAltOk = dht2Available && worstCaseTempFresh;
+  if (arbiterAltOk) {
+    float calMax = worstCaseMaxTemp + farmConfig.tempOffset;
+    float calMin = worstCaseMinTemp + farmConfig.tempOffset;
+    arbiterAltTemp = (calMax > LETHAL_TEMP_HIGH || calMin >= LETHAL_TEMP_LOW) ? calMax : calMin;
+  }
   safetyEngine.setFullSafetyEnabled(safetyEngineEnabled);
   safetyEngine.setManualAbsolute(manualAbsolute());
-  safetyEngine.arbiterTick(temperature, humidity, ammonia,
-    !sensorErrorMode, fanOn, heaterOn,
-    safetyEngineEnabled ? temperature2 : ((dht2Available && worstCaseTempFresh) ? (worstCaseMaxTemp + farmConfig.tempOffset) : NAN),
-    safetyEngineEnabled ? dht2Available : (dht2Available && worstCaseTempFresh));
+  safetyEngine.arbiterTick(temperature, humidity, gasFullWarmupDone ? ammonia : 0.0f,
+    !sensorErrorMode, fanOn, heaterOn, arbiterAltTemp, arbiterAltOk);
 
   // --- Sensor Manager (read all sensors, filter, validate) ---
   if (intervalPassed(now, lastSensorRead, SENSOR_READ_INTERVAL)) {
@@ -6420,6 +6529,15 @@ void loop() {
 
   // --- Automation Engine (single decision loop) ---
   automationEngineTick();
+
+  // --- Water flow & power monitoring (always active in MANUAL, ESM, or !safetyEngineEnabled) ---
+  waterFlowTick();
+  if (waterFailureMode) {
+    gsmQueueAlert("water", "💧 No water flow for 6+ hours!");
+  }
+  if (!powerOn) {
+    gsmQueueAlert("power", "🔌 Power outage detected! Voltage=" + String(powerVoltageRMS, 0) + "V");
+  }
 
   // --- Environment history for forensic deltas ---
   updateEnvironmentHistory();
@@ -6431,12 +6549,17 @@ void loop() {
   // --- Safety Arbiter AGAIN after all processing ---
   // The arbiter is the final authority in AUTO. In MANUAL it only detects and
   // alarms (siren + cloud alert) — relay actuation stays with the operator.
+  float postArbiterAltTemp = NAN;
+  bool postArbiterAltOk = dht2Available && worstCaseTempFresh;
+  if (postArbiterAltOk) {
+    float calMax = worstCaseMaxTemp + farmConfig.tempOffset;
+    float calMin = worstCaseMinTemp + farmConfig.tempOffset;
+    postArbiterAltTemp = (calMax > LETHAL_TEMP_HIGH || calMin >= LETHAL_TEMP_LOW) ? calMax : calMin;
+  }
   safetyEngine.setFullSafetyEnabled(safetyEngineEnabled);
   safetyEngine.setManualAbsolute(manualAbsolute());
-  safetyEngine.arbiterTick(temperature, humidity, ammonia,
-    !sensorErrorMode, fanOn, heaterOn,
-    safetyEngineEnabled ? temperature2 : ((dht2Available && worstCaseTempFresh) ? (worstCaseMaxTemp + farmConfig.tempOffset) : NAN),
-    safetyEngineEnabled ? dht2Available : (dht2Available && worstCaseTempFresh));
+  safetyEngine.arbiterTick(temperature, humidity, gasFullWarmupDone ? ammonia : 0.0f,
+    !sensorErrorMode, fanOn, heaterOn, postArbiterAltTemp, postArbiterAltOk);
 
   // --- Relay Manager (single hardware write point) ---
   relayManagerApply();

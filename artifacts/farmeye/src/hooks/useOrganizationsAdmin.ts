@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { Org, MemberRow, OrgRole, isPersonalOrgSlug } from '@/components/admin/organizations/types';
 
@@ -18,15 +19,17 @@ interface Params {
 }
 
 export function useOrganizationsAdmin({ selectedOrgId, deleteOrgTargetId, onOrgDeleted, onFarmRemoved }: Params) {
+  const { user } = useAuth();
   const qc = useQueryClient();
   const { toast } = useToast();
 
-  const orgsKey = ['admin_organizations'] as const;
-  const membersKey = ['admin_org_members', selectedOrgId] as const;
-  const orgFarmsKey = ['admin_org_farms', selectedOrgId] as const;
+  const orgsKey = ['admin_organizations', user?.id] as const;
+  const membersKey = ['admin_org_members', user?.id, selectedOrgId] as const;
+  const orgFarmsKey = ['admin_org_farms', user?.id, selectedOrgId] as const;
 
   const { data: orgs = [], isLoading } = useQuery({
     queryKey: orgsKey,
+    enabled: !!user,
     queryFn: async (): Promise<Org[]> => {
       const { data, error } = await supabase
         .from('organizations')
@@ -66,8 +69,8 @@ export function useOrganizationsAdmin({ selectedOrgId, deleteOrgTargetId, onOrgD
   });
 
   const { data: deleteOrgCounts } = useQuery({
-    queryKey: ['admin_org_delete_counts', deleteOrgTargetId],
-    enabled: !!deleteOrgTargetId,
+    queryKey: ['admin_org_delete_counts', user?.id, deleteOrgTargetId],
+    enabled: !!user && !!deleteOrgTargetId,
     queryFn: async () => {
       const [farms, members] = await Promise.all([
         supabase.from('farms').select('id', { count: 'exact', head: true }).eq('organization_id', deleteOrgTargetId!),
@@ -79,7 +82,7 @@ export function useOrganizationsAdmin({ selectedOrgId, deleteOrgTargetId, onOrgD
 
   const { data: members = [] } = useQuery({
     queryKey: membersKey,
-    enabled: !!selectedOrgId,
+    enabled: !!user && !!selectedOrgId,
     queryFn: async (): Promise<MemberRow[]> => {
       const { data, error } = await supabase
         .from('organization_members')
@@ -101,7 +104,7 @@ export function useOrganizationsAdmin({ selectedOrgId, deleteOrgTargetId, onOrgD
 
   const { data: orgFarms = [], isLoading: farmsLoading } = useQuery({
     queryKey: orgFarmsKey,
-    enabled: !!selectedOrgId,
+    enabled: !!user && !!selectedOrgId,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('farms')
@@ -114,8 +117,8 @@ export function useOrganizationsAdmin({ selectedOrgId, deleteOrgTargetId, onOrgD
   });
 
   const { data: farmOwners = [] } = useQuery({
-    queryKey: ['admin_org_farm_owners', selectedOrgId, orgFarms.map(f => f.owner_id).join(',')],
-    enabled: orgFarms.length > 0,
+    queryKey: ['admin_org_farm_owners', user?.id, selectedOrgId, orgFarms.map(f => f.owner_id).join(',')],
+    enabled: !!user && orgFarms.length > 0,
     queryFn: async () => {
       const ids = Array.from(new Set(orgFarms.map(f => f.owner_id)));
       const { data, error } = await supabase

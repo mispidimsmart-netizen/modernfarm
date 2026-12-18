@@ -10,25 +10,8 @@ import {
   type HSIBands,
 } from '../_shared/hsi-bands.ts';
 
-// CORS — restrict to known FarmEye origins. See safety-engine for rationale.
-const ALLOWED_ORIGINS = new Set<string>([
-  'https://farmeye.lovable.app',
-  'https://farmeye.pro.bd',
-  'https://modernfarm.pro.bd',
-]);
-const ALLOWED_ORIGIN_SUFFIXES = ['.lovable.app', '.lovable.dev'];
-function buildCorsHeaders(origin: string | null): Record<string, string> {
-  const allow =
-    origin && (ALLOWED_ORIGINS.has(origin) ||
-      ALLOWED_ORIGIN_SUFFIXES.some((s) => origin.endsWith(s)))
-      ? origin
-      : 'null';
-  return {
-    'Access-Control-Allow-Origin': allow,
-    'Vary': 'Origin',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-device-token',
-  };
-}
+import { buildCorsHeaders } from '../_shared/cors.ts';
+
 const corsHeaders = buildCorsHeaders(null);
 
 // ================ RETRY HELPER WITH TIMEOUT ================
@@ -174,25 +157,30 @@ function runAutomationRules(
   // ========================================
   // RULE 2: HEAT STRESS INDEX (PRIMARY DECISION)
   // ========================================
-  const hsiResult = getHSIResult(temperature, humidity, resolveHSIBands(settings, flockType));
-  
-  // Apply HSI-based fan speed
-  if (hsiResult.level !== 'normal') {
-    action.fan = true;
-    action.fanSpeed = hsiResult.fanSpeed;
-  }
-  
-  // Create alert if needed
-  if (hsiResult.shouldAlert) {
-    action.alert = {
-      type: 'temperature',
-      severity: hsiResult.level === 'emergency' || hsiResult.level === 'severe' ? 'danger' : 'warning',
-      message: hsiResult.message.en,
-      messageBn: hsiResult.message.bn
-    };
-    
-    if (hsiResult.level === 'emergency' || hsiResult.level === 'severe') {
-      action.alarm = true;
+  if (settings.hsi_automation_enabled !== false) {
+    const hsiResult = getHSIResult(temperature, humidity, resolveHSIBands(settings, flockType));
+
+    // Apply HSI-based fan speed
+    if (hsiResult.level !== 'normal') {
+      action.fan = true;
+      action.fanSpeed = hsiResult.fanSpeed;
+    }
+
+    // Create alert if needed — never let a warning overwrite Rule 0 power danger alert
+    if (hsiResult.shouldAlert) {
+      const hsiSeverity = hsiResult.level === 'emergency' || hsiResult.level === 'severe' ? 'danger' : 'warning';
+      if (!action.alert || action.alert.severity !== 'danger' || hsiSeverity === 'danger') {
+        action.alert = {
+          type: 'temperature',
+          severity: hsiSeverity,
+          message: hsiResult.message.en,
+          messageBn: hsiResult.message.bn,
+        };
+      }
+
+      if (hsiSeverity === 'danger') {
+        action.alarm = true;
+      }
     }
   }
   
@@ -626,7 +614,13 @@ Deno.serve(async (req) => {
 
     const supabase = createClient(supabaseUrl, supabaseKey);
 
-    const { action, shed_id, user_id: bodyUserId, farm_id: bodyFarmId } = await req.json();
+    let reqBody: any;
+    try {
+      reqBody = await req.json();
+    } catch {
+      return json({ success: false, error: 'Invalid JSON body' }, 400);
+    }
+    const { action, shed_id, user_id: bodyUserId, farm_id: bodyFarmId } = reqBody ?? {};
 
     let user_id = callerUserId ?? bodyUserId;
 
@@ -729,21 +723,21 @@ Deno.serve(async (req) => {
       const { data: sheds } = await shedsQuery;
       const scopedSheds = sheds || [];
 
-      // Get device health for all sheds
+      // Get device health ordered newest-first per shed
       let healthQuery = supabase
         .from('device_health')
-        .select('*');
+        .select('*')
+        .order('last_seen_at', { ascending: false });
       healthQuery = bodyFarmId ? healthQuery.eq('farm_id', bodyFarmId) : healthQuery.eq('user_id', user_id);
       const { data: deviceHealth } = await healthQuery;
 
-      // ★ FIX #1: read sensor_readings (not sensor_logs which is empty/legacy)
-      let sensorQuery = supabase
-        .from('sensor_readings')
-        .select('shed_id, temperature, humidity, ammonia, recorded_at')
-        .order('recorded_at', { ascending: false })
-        .limit(50);
-      sensorQuery = bodyFarmId ? sensorQuery.eq('farm_id', bodyFarmId) : sensorQuery.eq('user_id', user_id);
-      const { data: sensorData } = await sensorQuery;
+      // Get device status to reflect true MANUAL/AUTO mode per shed
+      let dsQuery = supabase
+        .from('device_status')
+        .select('shed_id, mode, manual_override, desired_manual_override')
+        .order('updated_at', { ascending: false });
+      dsQuery = bodyFarmId ? dsQuery.eq('farm_id', bodyFarmId) : dsQuery.eq('user_id', user_id);
+      const { data: deviceStatuses } = await dsQuery;
 
       // Get settings
       let settingsQuery = supabase
@@ -752,11 +746,27 @@ Deno.serve(async (req) => {
       settingsQuery = bodyFarmId ? settingsQuery.eq('farm_id', bodyFarmId) : settingsQuery.eq('user_id', user_id);
       const { data: settings } = await settingsQuery.limit(1).maybeSingle();
 
+      // Fetch latest sensor reading per shed in parallel so one busy shed cannot hide others
+      const latestSensorRows = await Promise.all(
+        scopedSheds.map(async (shed) => {
+          let sq = supabase
+            .from('sensor_readings')
+            .select('shed_id, temperature, humidity, ammonia, recorded_at')
+            .eq('shed_id', shed.id)
+            .order('recorded_at', { ascending: false })
+            .limit(1);
+          sq = bodyFarmId ? sq.eq('farm_id', bodyFarmId) : sq.eq('user_id', user_id);
+          const { data } = await sq.maybeSingle();
+          return [shed.id, data ?? null] as const;
+        })
+      );
+      const latestByShed = new Map(latestSensorRows);
+
       // Build status per shed
       const shedStatus = scopedSheds.map(shed => {
         const health = deviceHealth?.find(d => d.shed_id === shed.id);
-        const sensors = sensorData?.filter(s => s.shed_id === shed.id) || [];
-        const latestSensor = sensors[0];
+        const ds = deviceStatuses?.find(d => d.shed_id === shed.id);
+        const latestSensor = latestByShed.get(shed.id) ?? null;
 
         let hsiResult = null;
         if (latestSensor && settings) {
@@ -766,6 +776,12 @@ Deno.serve(async (req) => {
             resolveHSIBands(settings, shed.farm_type)
           );
         }
+
+        const isManual =
+          settings?.automation_mode === 'MANUAL' ||
+          ds?.manual_override === true ||
+          ds?.desired_manual_override === true ||
+          ds?.mode === 'MANUAL';
 
         return {
           shed_id: shed.id,
@@ -777,7 +793,7 @@ Deno.serve(async (req) => {
             failsafe_mode: health.failsafe_mode,
             last_cloud_sync: health.last_cloud_sync_at,
             last_seen: health.last_seen_at,
-            mode: health.failsafe_mode ? 'FAIL_SAFE' : 'AUTO',
+            mode: health.failsafe_mode ? 'FAIL_SAFE' : isManual ? 'MANUAL' : 'AUTO',
           } : null,
           sensor: latestSensor ? {
             temperature: latestSensor.temperature,
@@ -817,6 +833,15 @@ Deno.serve(async (req) => {
           JSON.stringify({ success: false, error: 'user_id required' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
+      }
+      if (callerUserId && bodyFarmId) {
+        const { data: canChangeHw } = await supabase.rpc('can_change_hardware', {
+          _user_id: callerUserId,
+          _farm_id: bodyFarmId,
+        });
+        if (canChangeHw !== true) {
+          return json({ success: false, error: 'forbidden: hardware control permission required' }, 403);
+        }
       }
 
       console.log(`[Fail-Safe Check] Running for user ${user_id}`);
@@ -922,6 +947,7 @@ Deno.serve(async (req) => {
           shed_id: shed.id,
           farm_id: shedFarmId,
         });
+        const isManualSkipped = result.skipped_reason === 'MANUAL_MODE' || result.skipped_reason === 'MANUAL_OVERRIDE';
         shedResults.push({
           shed_id: shed.id,
           name: shed.name,
@@ -930,7 +956,7 @@ Deno.serve(async (req) => {
             : result.executed
               ? 'automation_run'
               : `skipped:${result.skipped_reason ?? 'unknown'}`,
-          mode: 'AUTO',
+          mode: isManualSkipped ? 'MANUAL' : 'AUTO',
           executed: result.executed,
           skipped_reason: result.skipped_reason,
           error: result.error,

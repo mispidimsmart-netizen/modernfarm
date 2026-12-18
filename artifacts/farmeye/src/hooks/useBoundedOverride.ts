@@ -64,11 +64,14 @@ export function useBoundedOverride() {
         })
         .eq('farm_id', selectedFarmId);
       if (selectedShedId) upd = upd.eq('shed_id', selectedShedId);
-      await upd;
+      const { error: startErr } = await upd;
+      if (startErr) throw startErr;
 
       // Log override intent
       await (supabase.from('farm_audit_logs') as any).insert({
         user_id: user.id,
+        farm_id: selectedFarmId,
+        shed_id: selectedShedId ?? null,
         action_type: 'override_requested',
         action_category: 'safety_override',
         severity: _isOutOfRange ? 'critical' : 'warning',
@@ -77,8 +80,6 @@ export function useBoundedOverride() {
           override_reason: request.reason,
           target_temp: request.targetTemp,
           is_out_of_range: _isOutOfRange,
-          farm_id: selectedFarmId,
-          shed_id: selectedShedId,
         },
       });
 
@@ -108,7 +109,8 @@ export function useBoundedOverride() {
         })
         .eq('farm_id', selectedFarmId);
       if (selectedShedId) upd = upd.eq('shed_id', selectedShedId);
-      await upd;
+      const { error: endErr } = await upd;
+      if (endErr) throw endErr;
 
       toast.success(
         language === 'bn' ? '✅ অটো মোডে ফিরে এসেছে' : '✅ Returned to AUTO mode'

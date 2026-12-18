@@ -38,7 +38,7 @@ export function useMortalityRecords(days: number = 30) {
         return true;
       }) as MortalityRecord[];
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 

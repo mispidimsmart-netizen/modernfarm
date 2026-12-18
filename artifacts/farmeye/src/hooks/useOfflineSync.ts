@@ -213,9 +213,10 @@ export function useOfflineSync() {
           }
         }
 
-        // Atomic merge: preserve any items enqueued while this sync pass ran.
+        // Atomic merge: preserve any items enqueued while this sync pass ran,
+        // including dropped expired items in attemptedIds so they cannot resurrect.
         const latestQueue = getLocalQueue();
-        const attemptedIds = new Set(queue.map((q) => q.id));
+        const attemptedIds = new Set(rawQueue.map((q) => q.id));
         const newlyAdded = latestQueue.filter((q) => !attemptedIds.has(q.id));
         saveLocalQueue([...failed, ...newlyAdded]);
 
@@ -224,9 +225,15 @@ export function useOfflineSync() {
           queryClient.invalidateQueries({ queryKey: ['device_commands'] });
           queryClient.invalidateQueries({ queryKey: ['device-command-log'] });
           queryClient.invalidateQueries({ queryKey: ['daily_logs'] });
-          queryClient.invalidateQueries({ queryKey: ['egg_production'] });
-          queryClient.invalidateQueries({ queryKey: ['feed_consumption'] });
-          queryClient.invalidateQueries({ queryKey: ['mortality_records'] });
+          queryClient.invalidateQueries({ queryKey: ['today-summary'] });
+          queryClient.invalidateQueries({ queryKey: ['daily-summary'] });
+          queryClient.invalidateQueries({ queryKey: ['egg-production'] });
+          queryClient.invalidateQueries({ queryKey: ['feed-consumption'] });
+          queryClient.invalidateQueries({ queryKey: ['mortality-records'] });
+          queryClient.invalidateQueries({ queryKey: ['expenses'] });
+          queryClient.invalidateQueries({ queryKey: ['income'] });
+          queryClient.invalidateQueries({ queryKey: ['broiler-weights'] });
+          queryClient.invalidateQueries({ queryKey: ['broiler-feed'] });
         }
       } finally {
         setIsSyncing(false);

@@ -80,7 +80,11 @@ export function useDeviceSystemData() {
       };
       if (existingId) {
         // Update in place — avoids duplicate rows on rapid clicks
-        const { error } = await supabase.from('device_calibration').update(basePayload).eq('id', existingId);
+        const { error } = await supabase
+          .from('device_calibration')
+          .update(basePayload)
+          .eq('id', existingId)
+          .eq('farm_id', selectedFarmId);
         if (error) throw error;
       } else {
         const { error } = await supabase
@@ -142,17 +146,30 @@ export function useDeviceSystemData() {
     },
     onSuccess: async (token) => {
       queryClient.invalidateQueries({ queryKey: ['device_tokens'] });
-      await navigator.clipboard.writeText(token);
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(token);
+        copied = true;
+      } catch {
+        copied = false;
+      }
       toast({
         title: language === 'bn' ? 'ডিভাইস যোগ হয়েছে' : 'Device Added',
-        description: language === 'bn' ? 'নতুন টোকেন clipboard-এ কপি হয়েছে' : 'The new token was copied to the clipboard',
+        description: copied
+          ? (language === 'bn' ? 'নতুন টোকেন clipboard-এ কপি হয়েছে' : 'The new token was copied to the clipboard')
+          : (language === 'bn' ? 'ডিভাইস যোগ হয়েছে — কপি বাটনে টোকেন কপি করুন' : 'Device added — use Copy button to copy token'),
       });
     },
   });
 
   const deleteDeviceToken = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from('device_tokens').delete().eq('id', id);
+      if (!selectedFarmId) throw new Error('No farm selected');
+      const { error } = await supabase
+        .from('device_tokens')
+        .delete()
+        .eq('id', id)
+        .eq('farm_id', selectedFarmId);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -195,7 +212,7 @@ export function useDeviceSystemData() {
   });
 
   // ---- Device commands ---------------------------------------------------
-  const sendDeviceCommand = async (commandType: 'restart' | 'factory_reset') => {
+  const sendDeviceCommand = async (commandType: 'restart') => {
     if (!user || !selectedFarmId) {
       toast({
         title: language === 'bn' ? 'ত্রুটি' : 'Error',
@@ -204,9 +221,20 @@ export function useDeviceSystemData() {
       });
       return false;
     }
-    const targetToken =
-      (deviceTokens ?? []).find((t) => t.is_active && (!selectedShedId || t.shed_id === selectedShedId)) ??
-      (deviceTokens ?? []).find((t) => t.is_active);
+    const targetToken = selectedShedId
+      ? (deviceTokens ?? []).find((t) => t.is_active && t.shed_id === selectedShedId)
+      : (deviceTokens ?? []).find((t) => t.is_active);
+    if (selectedShedId && !targetToken) {
+      toast({
+        title: language === 'bn' ? 'ডিভাইস নেই' : 'No device in shed',
+        description:
+          language === 'bn'
+            ? 'নির্বাচিত শেডের কোনো সক্রিয় কন্ট্রোলার টোকেন পাওয়া যায়নি'
+            : 'No active controller token found for the selected shed',
+        variant: 'destructive',
+      });
+      return false;
+    }
     const { error } = await supabase.from('device_commands').insert({
       user_id: user.id,
       farm_id: selectedFarmId,
@@ -237,10 +265,12 @@ export function useDeviceSystemData() {
   };
 
   const factoryReset = async () => {
-    if (!(await sendDeviceCommand('factory_reset'))) return;
     toast({
-      title: language === 'bn' ? 'ফ্যাক্টরি রিসেট কমান্ড পাঠানো হয়েছে' : 'Factory reset command sent',
-      description: language === 'bn' ? 'ডিভাইস পরবর্তী চেকইনে রিসেট হবে' : 'Device will reset at next check-in',
+      title: language === 'bn' ? 'রিমোট ফ্যাক্টরি রিসেট সমর্থিত নয়' : 'Remote factory reset not supported',
+      description:
+        language === 'bn'
+          ? 'নিরাপত্তার জন্য V8 কন্ট্রোলারে ফ্যাক্টরি রিসেট করতে ডিভাইসের RESET বাটন ব্যবহার করুন বা নতুন WiFi পাঠান'
+          : 'For hardware safety, V8 firmware disables remote wipe — use the physical RESET button or Set WiFi',
       variant: 'destructive',
     });
   };

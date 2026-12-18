@@ -8,13 +8,9 @@
  */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { buildCorsHeaders } from "../_shared/cors.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, apikey, content-type",
-};
-
-const response = (body: unknown, status = 200) =>
+const makeResponse = (corsHeaders: Record<string, string>) => (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -36,6 +32,8 @@ function isCanonicalBase64(value: string): boolean {
 }
 
 serve(async (req) => {
+  const corsHeaders = buildCorsHeaders(req.headers.get("origin"), "authorization, apikey, content-type");
+  const response = makeResponse(corsHeaders);
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return response({ error: "POST required" }, 405);
 
@@ -51,10 +49,15 @@ serve(async (req) => {
     const { data: isAdmin } = await supabase.rpc("is_super_admin", { _user_id: user.id });
     if (!isAdmin) return response({ error: "V8 firmware signing requires super admin" }, 403);
 
-    const body = await req.json();
+    let body: any;
+    try {
+      body = await req.json();
+    } catch {
+      return response({ error: "Invalid JSON body" }, 400);
+    }
     const digest = String(body?.digest_sha256 ?? "").toLowerCase();
     const version = String(body?.version ?? "");
-    if (!/^[0-9a-f]{64}$/.test(digest) || !/^v?\d+\.\d+\.\d+$/.test(version)) {
+    if (!/^[0-9a-f]{64}$/.test(digest) || !/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/i.test(version)) {
       return response({ error: "digest_sha256 and semantic version are required" }, 400);
     }
 

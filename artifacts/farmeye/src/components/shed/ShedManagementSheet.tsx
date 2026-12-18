@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useSheds, useAddShed, useUpdateShed, useDeleteShed } from '@/hooks/useSheds';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
@@ -12,11 +14,14 @@ import { toast } from 'sonner';
 
 export function ShedManagementSheet() {
   const { language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
+  const { canManageFarm } = usePermissions();
   const { data: sheds, isLoading } = useSheds();
   const addShed = useAddShed();
   const updateShed = useUpdateShed();
   const deleteShed = useDeleteShed();
-  
+
+  const [open, setOpen] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState({
@@ -26,7 +31,18 @@ export function ShedManagementSheet() {
     farm_type: 'layer' as string,
   });
 
+  const resetSheetState = () => {
+    setIsAdding(false);
+    setEditingId(null);
+    setFormData({ name: '', name_en: '', bird_capacity: 0, farm_type: 'layer' });
+  };
+
+  useEffect(() => {
+    resetSheetState();
+  }, [selectedFarmId]);
+
   const handleAdd = async () => {
+    if (!canManageFarm) return;
     if (!formData.name || !formData.name_en) {
       toast.error(language === 'bn' ? 'নাম দিন' : 'Please enter a name');
       return;
@@ -43,6 +59,7 @@ export function ShedManagementSheet() {
   };
 
   const handleUpdate = async (id: string) => {
+    if (!canManageFarm) return;
     try {
       await updateShed.mutateAsync({ id, ...formData });
       toast.success(language === 'bn' ? 'আপডেট করা হয়েছে' : 'Updated');
@@ -53,6 +70,7 @@ export function ShedManagementSheet() {
   };
 
   const handleDelete = async (id: string) => {
+    if (!canManageFarm) return;
     if (!confirm(language === 'bn' ? 'মুছে ফেলতে চান?' : 'Delete this shed?')) return;
     
     try {
@@ -64,6 +82,7 @@ export function ShedManagementSheet() {
   };
 
   const handleToggleActive = async (id: string, currentState: boolean) => {
+    if (!canManageFarm) return;
     try {
       await updateShed.mutateAsync({ id, is_active: !currentState });
     } catch (error) {
@@ -72,6 +91,7 @@ export function ShedManagementSheet() {
   };
 
   const startEditing = (shed: typeof sheds extends (infer T)[] ? T : never) => {
+    if (!canManageFarm) return;
     setEditingId(shed.id);
     setFormData({
       name: shed.name,
@@ -82,7 +102,13 @@ export function ShedManagementSheet() {
   };
 
   return (
-    <Sheet>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (!nextOpen) resetSheetState();
+      }}
+    >
       <SheetTrigger asChild>
         <Button variant="outline" size="sm" className="gap-2">
           <Warehouse className="h-4 w-4" />
@@ -99,7 +125,8 @@ export function ShedManagementSheet() {
 
         <div className="space-y-4 overflow-y-auto pb-6">
           {/* Add New Shed */}
-          {isAdding ? (
+          {canManageFarm && (
+            isAdding ? (
             <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
               <div className="grid gap-3">
                 <div className="grid grid-cols-2 gap-3">
@@ -169,7 +196,7 @@ export function ShedManagementSheet() {
               <Plus className="h-4 w-4" />
               {language === 'bn' ? 'নতুন শেড যোগ করুন' : 'Add New Shed'}
             </Button>
-          )}
+          ))}
 
           {/* Shed List */}
           {isLoading ? (
@@ -247,14 +274,19 @@ export function ShedManagementSheet() {
                       <div className="flex items-center gap-2">
                         <Switch
                           checked={shed.is_active}
+                          disabled={!canManageFarm}
                           onCheckedChange={() => handleToggleActive(shed.id, shed.is_active)}
                         />
-                        <Button size="icon" variant="ghost" onClick={() => startEditing(shed)}>
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button size="icon" variant="ghost" onClick={() => handleDelete(shed.id)}>
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
+                        {canManageFarm && (
+                          <>
+                            <Button size="icon" variant="ghost" onClick={() => startEditing(shed)}>
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                            <Button size="icon" variant="ghost" onClick={() => handleDelete(shed.id)}>
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </div>
                   )}

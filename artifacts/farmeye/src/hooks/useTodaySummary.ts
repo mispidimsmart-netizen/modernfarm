@@ -80,9 +80,11 @@ export function useTodaySummary() {
         return q;
       };
       const buildMortality = () => {
+        if (!selectedFarmId) return Promise.resolve({ data: [], error: null } as any);
         return supabase
           .from('mortality_records')
           .select('count, shed_id, farm_id, farm_mode, batch_id, sheds:shed_id(farm_id, farm_type)')
+          .eq('farm_id', selectedFarmId)
           .eq('record_date', today);
       };
       const buildBroilerFeed = () => {
@@ -183,7 +185,7 @@ export function useTodaySummary() {
         hasTodayEntry,
       };
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
     refetchInterval: 60000,
   });
 }

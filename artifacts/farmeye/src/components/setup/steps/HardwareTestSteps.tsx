@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, Circle, Loader2, Wifi, WifiOff, RotateCcw } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useSendDeviceCommand } from '@/hooks/useDeviceCommands';
+import { useSelectedShed } from '@/hooks/useSheds';
 import { useRealtimeSensorData } from '@/hooks/useRealtimeSensorData';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -15,15 +16,21 @@ export function StepTestRelays({ onComplete }: { onComplete: () => void }) {
   const { language } = useAuth();
   const navigate = useNavigate();
   const sendCommand = useSendDeviceCommand();
+  const { selectedShedId } = useSelectedShed();
   const { isConnected } = useRealtimeSensorData();
   const [tested, setTested] = useState<Record<string, boolean>>({});
   const relays = SETUP_RELAY_TARGETS;
 
   const testRelay = async (key: string) => {
-    await sendCommand.mutateAsync({ commandType: key as CommandType, commandValue: true });
+    const shedId = selectedShedId ?? undefined;
+    await sendCommand.mutateAsync({ commandType: key as CommandType, commandValue: true, shedId });
     setTimeout(async () => {
-      await sendCommand.mutateAsync({ commandType: key as CommandType, commandValue: false });
-      setTested(prev => ({ ...prev, [key]: true }));
+      try {
+        await sendCommand.mutateAsync({ commandType: key as CommandType, commandValue: false, shedId });
+        setTested(prev => ({ ...prev, [key]: true }));
+      } catch {
+        // toast/error handled by hook
+      }
     }, 2000);
   };
 
@@ -61,7 +68,7 @@ export function StepTestRelays({ onComplete }: { onComplete: () => void }) {
 
         <Button
           variant="outline"
-          onClick={() => navigate('/settings/installation-guide')}
+          onClick={() => navigate('/installation-guide')}
           className="w-full h-10 rounded-xl text-sm"
         >
           📖 {language === 'bn' ? 'বিস্তারিত ইনস্টলেশন গাইড দেখুন' : 'View detailed Installation Guide'}
@@ -152,6 +159,7 @@ export function StepCalibrateSensors({ onComplete }: { onComplete: () => void })
 export function StepSimulationTest({ onComplete }: { onComplete: () => void }) {
   const { language } = useAuth();
   const sendCommand = useSendDeviceCommand();
+  const { selectedShedId } = useSelectedShed();
   const [phase, setPhase] = useState<'idle' | 'running' | 'done' | 'failed'>('idle');
   const [progress, setProgress] = useState(0);
   const [log, setLog] = useState<string[]>([]);
@@ -160,6 +168,7 @@ export function StepSimulationTest({ onComplete }: { onComplete: () => void }) {
 
   const runSimulation = useCallback(async () => {
     const devices = SETUP_RELAY_TARGETS;
+    const shedId = selectedShedId ?? undefined;
     setPhase('running');
     setProgress(0);
     setLog([]);
@@ -169,7 +178,7 @@ export function StepSimulationTest({ onComplete }: { onComplete: () => void }) {
         const device = devices[i];
         const label = language === 'bn' ? device.bn : device.en;
         addLog(`${device.icon} ${label} ${language === 'bn' ? 'চালু হচ্ছে...' : 'starting...'}`);
-        await sendCommand.mutateAsync({ commandType: device.key as CommandType, commandValue: true });
+        await sendCommand.mutateAsync({ commandType: device.key as CommandType, commandValue: true, shedId });
 
         const segmentSize = 100 / devices.length;
         const startPct = i * segmentSize;
@@ -178,7 +187,7 @@ export function StepSimulationTest({ onComplete }: { onComplete: () => void }) {
           setProgress(Math.min(startPct + p, 100));
         }
 
-        await sendCommand.mutateAsync({ commandType: device.key as CommandType, commandValue: false });
+        await sendCommand.mutateAsync({ commandType: device.key as CommandType, commandValue: false, shedId });
         addLog(`✅ ${label} ${language === 'bn' ? 'পরীক্ষা সফল' : 'test passed'}`);
       }
 

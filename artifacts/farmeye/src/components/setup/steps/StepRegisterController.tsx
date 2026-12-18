@@ -32,15 +32,26 @@ export function StepRegisterController({ onComplete }: { onComplete: () => void 
     setIsRegistering(false);
   };
 
-  // Check if already has tokens
+  // Check if already has tokens for the selected farm
   const [hasToken, setHasToken] = useState(false);
   useEffect(() => {
+    setHasToken(false);
     if (!user || !selectedFarmId) return;
-    supabase.from('device_tokens').select('id').eq('user_id', user.id).eq('farm_id', selectedFarmId).limit(1).then(({ data }) => {
-      if (data && data.length > 0) {
-        setHasToken(true);
-      }
-    });
+    let cancelled = false;
+    supabase
+      .from('device_tokens')
+      .select('id')
+      .eq('farm_id', selectedFarmId)
+      .eq('is_active', true)
+      .limit(1)
+      .then(({ data }) => {
+        if (!cancelled && data && data.length > 0) {
+          setHasToken(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [user, selectedFarmId]);
 
   if (hasToken) {
@@ -76,6 +87,7 @@ export function StepRegisterController({ onComplete }: { onComplete: () => void 
               : '⚠️ Firmware must be uploaded to ESP32 before relay/sensor tests in next steps'}
           </p>
           <button
+            type="button"
             onClick={() => setShowFirmwareDownload(!showFirmwareDownload)}
             className="w-full flex items-center justify-between rounded-xl bg-primary/10 p-3 hover:bg-primary/15 transition-colors"
           >

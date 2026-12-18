@@ -8,10 +8,12 @@ import { Label } from "@/components/ui/label";
 import { Mail, Download, Loader2, ChevronDown } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/context/AuthContext";
+import { useFarmContext } from "@/context/FarmContext";
 import { toast } from "@/hooks/use-toast";
 
 export function WeeklyReportCard() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const [enabled, setEnabled] = useState(false);
   const [email, setEmail] = useState("");
   const [saving, setSaving] = useState(false);
@@ -19,48 +21,59 @@ export function WeeklyReportCard() {
   const [lastUrl, setLastUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !selectedFarmId) {
+      setLastUrl(null);
+      return;
+    }
+    let cancelled = false;
     (async () => {
       const { data } = await supabase
         .from("farm_settings")
         .select("weekly_report_enabled, weekly_report_email")
-        .eq("user_id", user.id)
+        .eq("farm_id", selectedFarmId)
+        .limit(1)
         .maybeSingle();
+      if (cancelled) return;
       if (data) {
         setEnabled(!!(data as any).weekly_report_enabled);
         setEmail((data as any).weekly_report_email ?? user.email ?? "");
       } else {
+        setEnabled(false);
         setEmail(user.email ?? "");
       }
       const { data: log } = await supabase
         .from("weekly_report_log")
         .select("signed_url")
-        .eq("user_id", user.id)
+        .eq("farm_id", selectedFarmId)
         .order("generated_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (log?.signed_url) setLastUrl(log.signed_url);
+      if (cancelled) return;
+      setLastUrl(log?.signed_url ?? null);
     })();
-  }, [user]);
+    return () => {
+      cancelled = true;
+    };
+  }, [user, selectedFarmId]);
 
   const save = async (nextEnabled: boolean, nextEmail: string) => {
-    if (!user) return;
+    if (!user || !selectedFarmId) return;
     setSaving(true);
     const { error } = await supabase
       .from("farm_settings")
       .update({ weekly_report_enabled: nextEnabled, weekly_report_email: nextEmail || null })
-      .eq("user_id", user.id);
+      .eq("farm_id", selectedFarmId);
     setSaving(false);
     if (error) toast({ title: "সেভ করা যায়নি", description: error.message, variant: "destructive" });
     else toast({ title: "সেটিংস সংরক্ষিত হয়েছে" });
   };
 
   const generateNow = async () => {
-    if (!user) return;
+    if (!user || !selectedFarmId) return;
     setGenerating(true);
     try {
       const { data, error } = await supabase.functions.invoke("weekly-farm-report", {
-        body: {},
+        body: { farm_id: selectedFarmId },
       });
       if (error) throw error;
       const first = (data as any)?.results?.[0];

@@ -15,6 +15,8 @@ import { computeBatchSummary, type LayerBatch } from '@/hooks/useLayerBatch';
  */
 
 const QUEUE_KEY = 'farmeye_batch_edit_queue_v1';
+const MAX_BATCH_RETRY_ATTEMPTS = 5;
+let _batchSyncInFlight = false;
 
 export interface QueuedBatchEdit {
   queueId: string;
@@ -138,63 +140,84 @@ export function useBatchEditQueue() {
   const sync = useCallback(async () => {
     if (!user) return;
     if (!navigator.onLine) return;
-    if (isSyncing) return;
+    if (_batchSyncInFlight) return;
     const current = readQueue();
     if (current.length === 0) return;
 
+    _batchSyncInFlight = true;
     setIsSyncing(true);
     let succeeded = 0;
-    const remaining: QueuedBatchEdit[] = [];
+    const succeededQueueIds = new Set<string>();
+    const droppedQueueIds = new Set<string>();
+    const retriedById = new Map<string, QueuedBatchEdit>();
 
-    for (const item of current) {
-      try {
-        await applyQueuedEdit(user.id, item);
-        succeeded++;
-      } catch (e: any) {
-        remaining.push({
-          ...item,
-          attempts: item.attempts + 1,
-          lastError: e?.message || 'sync failed',
+    try {
+      for (const item of current) {
+        try {
+          await applyQueuedEdit(user.id, item);
+          succeeded++;
+          succeededQueueIds.add(item.queueId);
+        } catch (e: any) {
+          const nextAttempts = item.attempts + 1;
+          if (nextAttempts >= MAX_BATCH_RETRY_ATTEMPTS) {
+            droppedQueueIds.add(item.queueId);
+          } else {
+            retriedById.set(item.queueId, {
+              ...item,
+              attempts: nextAttempts,
+              lastError: e?.message || 'sync failed',
+            });
+          }
+        }
+      }
+
+      // Atomic merge against latest storage so edits queued mid-sync are never lost
+      const latest = readQueue();
+      const merged: QueuedBatchEdit[] = [];
+      for (const entry of latest) {
+        if (succeededQueueIds.has(entry.queueId) || droppedQueueIds.has(entry.queueId)) continue;
+        merged.push(retriedById.get(entry.queueId) ?? entry);
+      }
+
+      writeQueue(merged);
+      setQueue(merged);
+
+      if (succeeded > 0) {
+        // Batch caches
+        queryClient.invalidateQueries({ queryKey: ['layer-batches'] });
+        queryClient.invalidateQueries({ queryKey: ['layer-batch-active'] });
+        queryClient.invalidateQueries({ queryKey: ['layer-batch-summary'] });
+        queryClient.invalidateQueries({ queryKey: ['layer-batch-trend'] });
+        // SSOT-synced caches (DB trigger updates flock_info on sync)
+        queryClient.invalidateQueries({ queryKey: ['flock-info'] });
+        queryClient.invalidateQueries({ queryKey: ['farm_settings'] });
+        queryClient.invalidateQueries({ queryKey: ['today-summary'] });
+        queryClient.invalidateQueries({ queryKey: ['daily-summary'] });
+        queryClient.invalidateQueries({ queryKey: ['lighting_schedule'] });
+        queryClient.invalidateQueries({ queryKey: ['lighting-curve'] });
+        toast({
+          title: language === 'bn' ? 'অফলাইন পরিবর্তন সিঙ্ক হয়েছে' : 'Offline edits synced',
+          description:
+            language === 'bn'
+              ? `${succeeded}টি ব্যাচ এডিট সার্ভারে পাঠানো হয়েছে`
+              : `${succeeded} batch edit(s) sent to server`,
         });
       }
+      if (merged.length > 0) {
+        toast({
+          title: language === 'bn' ? 'কিছু সিঙ্ক ব্যর্থ' : 'Some edits failed to sync',
+          description:
+            language === 'bn'
+              ? `${merged.length}টি অপেক্ষমাণ — পরে পুনরায় চেষ্টা হবে`
+              : `${merged.length} pending — will retry later`,
+          variant: 'destructive',
+        });
+      }
+    } finally {
+      _batchSyncInFlight = false;
+      setIsSyncing(false);
     }
-
-    writeQueue(remaining);
-    setQueue(remaining);
-    setIsSyncing(false);
-
-    if (succeeded > 0) {
-      // Batch caches
-      queryClient.invalidateQueries({ queryKey: ['layer-batches'] });
-      queryClient.invalidateQueries({ queryKey: ['layer-batch-active'] });
-      queryClient.invalidateQueries({ queryKey: ['layer-batch-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['layer-batch-trend'] });
-      // SSOT-synced caches (DB trigger updates flock_info on sync)
-      queryClient.invalidateQueries({ queryKey: ['flock-info'] });
-      queryClient.invalidateQueries({ queryKey: ['farm-settings'] });
-      queryClient.invalidateQueries({ queryKey: ['today-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['daily-summary'] });
-      queryClient.invalidateQueries({ queryKey: ['lighting-schedule'] });
-      queryClient.invalidateQueries({ queryKey: ['lighting-curve'] });
-      toast({
-        title: language === 'bn' ? 'অফলাইন পরিবর্তন সিঙ্ক হয়েছে' : 'Offline edits synced',
-        description:
-          language === 'bn'
-            ? `${succeeded}টি ব্যাচ এডিট সার্ভারে পাঠানো হয়েছে`
-            : `${succeeded} batch edit(s) sent to server`,
-      });
-    }
-    if (remaining.length > 0) {
-      toast({
-        title: language === 'bn' ? 'কিছু সিঙ্ক ব্যর্থ' : 'Some edits failed to sync',
-        description:
-          language === 'bn'
-            ? `${remaining.length}টি অপেক্ষমাণ — পরে পুনরায় চেষ্টা হবে`
-            : `${remaining.length} pending — will retry later`,
-        variant: 'destructive',
-      });
-    }
-  }, [user, isSyncing, queryClient, toast, language]);
+  }, [user, queryClient, toast, language]);
 
   // Online/offline + queue change listeners
   useEffect(() => {

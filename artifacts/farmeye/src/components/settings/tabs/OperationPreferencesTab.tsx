@@ -202,8 +202,8 @@ export function OperationPreferencesTab() {
       case 'comfort':
         if (temp !== null && humidity !== null) {
           const hsi = 0.8 * temp + (humidity / 100) * (temp - 14.4) + 46.4;
-          if (hsi > 40) return language === 'bn' ? 'পাখি অগ্রাধিকার' : 'Bird Priority';
-          if (hsi < 30) return language === 'bn' ? 'আদর্শ' : 'Optimal';
+          if (hsi > 78) return language === 'bn' ? 'পাখি অগ্রাধিকার' : 'Bird Priority';
+          if (hsi < 70) return language === 'bn' ? 'আদর্শ' : 'Optimal';
         }
         return language === 'bn' ? 'ভারসাম্য' : 'Balanced';
 

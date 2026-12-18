@@ -235,9 +235,15 @@ export function useAuditLogs(filters: AuditLogFilters = {}) {
         query = query.lte('created_at', filters.dateTo + 'T23:59:59');
       }
       if (filters.searchQuery) {
-        query = query.or(
-          `action_type.ilike.%${filters.searchQuery}%,device_name.ilike.%${filters.searchQuery}%,target_entity.ilike.%${filters.searchQuery}%`
-        );
+        const cleanQuery = filters.searchQuery
+          .replace(/[,().\\]/g, ' ')
+          .replace(/[%_]/g, '')
+          .trim();
+        if (cleanQuery) {
+          query = query.or(
+            `action_type.ilike.%${cleanQuery}%,device_name.ilike.%${cleanQuery}%,target_entity.ilike.%${cleanQuery}%`
+          );
+        }
       }
 
       const { data, error } = await query;

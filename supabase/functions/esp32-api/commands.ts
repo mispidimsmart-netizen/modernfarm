@@ -207,8 +207,25 @@ export async function acknowledgeCommands(
 
   for (const ack of acks) {
     const result = await completeCommand(supabase, userId, ack, boundDevice);
-    if (result === 'OK' || result === 'OK_NO_LEASE') acknowledged++;
-    else rejected.push({ command_id: ack.command_id, reason: result });
+    if (result === 'OK' || result === 'OK_NO_LEASE') {
+      acknowledged++;
+      const status = ack.success !== false ? 'acked' : 'failed';
+      let logUpdate = supabase
+        .from('device_command_log')
+        .update({
+          status,
+          acked_at: new Date().toISOString(),
+          error_message: ack.error || null,
+        })
+        .eq('user_id', userId)
+        .eq('command_id', ack.command_id);
+      if (boundDevice?.device_name) logUpdate = logUpdate.eq('device_name', boundDevice.device_name);
+      if (boundDevice?.farm_id) logUpdate = logUpdate.eq('farm_id', boundDevice.farm_id);
+      if (boundDevice?.shed_id) logUpdate = logUpdate.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
+      await logUpdate;
+    } else {
+      rejected.push({ command_id: ack.command_id, reason: result });
+    }
   }
 
   console.log(`Acknowledged ${acknowledged} commands, ${rejected.length} rejected`);
@@ -251,15 +268,31 @@ export async function acknowledgeCommandsV2(
       continue;
     }
 
-    // 1. Always enforce lease & close device_commands through complete_device_command RPC first
-    // when command_id is provided (covers stop_automation / handleManualControl rows too).
+    // 1. Always enforce lease & close device_commands through complete_device_command RPC first.
+    // If only client_request_id was sent, resolve device_commands.id first so REQUIRE_COMMAND_LEASE cannot be bypassed.
+    let resolvedCommandId = ack.command_id || '';
+    if (!resolvedCommandId && ack.client_request_id) {
+      let lookup = supabase
+        .from('device_commands')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('client_request_id', ack.client_request_id)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (boundDevice?.device_name) lookup = lookup.eq('device_name', boundDevice.device_name);
+      if (boundDevice?.farm_id) lookup = lookup.eq('farm_id', boundDevice.farm_id);
+      if (boundDevice?.shed_id) lookup = lookup.or(`shed_id.eq.${boundDevice.shed_id},shed_id.is.null`);
+      const { data: cmdRow } = await lookup.maybeSingle();
+      if (cmdRow?.id) resolvedCommandId = cmdRow.id;
+    }
+
     let rpcClosed = false;
-    if (ack.command_id) {
+    if (resolvedCommandId) {
       const rpcRes = await completeCommand(
         supabase,
         userId,
         {
-          command_id: ack.command_id,
+          command_id: resolvedCommandId,
           lease_token: ack.lease_token ?? null,
           success: ack.success,
           error: ack.error ?? null,
@@ -271,6 +304,9 @@ export async function acknowledgeCommandsV2(
         failed++;
         continue;
       }
+    } else if (REQUIRE_COMMAND_LEASE) {
+      failed++;
+      continue;
     }
 
     const status = ack.success ? 'acked' : 'failed';
@@ -284,8 +320,8 @@ export async function acknowledgeCommandsV2(
       .eq('user_id', userId);
     if (ack.client_request_id) {
       logUpdate = logUpdate.eq('client_request_id', ack.client_request_id);
-    } else if (ack.command_id) {
-      logUpdate = logUpdate.eq('command_id', ack.command_id);
+    } else if (resolvedCommandId) {
+      logUpdate = logUpdate.eq('command_id', resolvedCommandId);
     }
     if (boundDevice?.device_name) logUpdate = logUpdate.eq('device_name', boundDevice.device_name);
     if (boundDevice?.farm_id) logUpdate = logUpdate.eq('farm_id', boundDevice.farm_id);
@@ -298,8 +334,8 @@ export async function acknowledgeCommandsV2(
       const mirror = ack.success
         ? { executed: true, executed_at: nowIso, lease_token: null, failed_at: null, failure_reason: null }
         : {
-          executed: true,
-          executed_at: nowIso,
+          executed: false,
+          executed_at: null,
           lease_token: null,
           failed_at: nowIso,
           failure_reason: ack.error || 'DEVICE_REPORTED_FAILURE',
@@ -450,8 +486,8 @@ export async function retryUnackedCommands(
       let closeCmd = supabase
         .from('device_commands')
         .update({
-          executed: true,
-          executed_at: nowIso,
+          executed: false,
+          executed_at: null,
           lease_token: null,
           failed_at: nowIso,
           failure_reason: 'MAX_RETRIES_EXCEEDED',

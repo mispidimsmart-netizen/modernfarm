@@ -210,7 +210,7 @@ export function useAmmoniaTrendDetection(currentAmmonia: number | null) {
       if (!user) return null;
       return getAmmoniaReadings(user.id, selectedShedId, 4, scopeFarmId);
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
     staleTime: 2 * 60 * 1000, // 2 minutes
     refetchInterval: 5 * 60 * 1000, // Refetch every 5 minutes
   });
@@ -285,11 +285,12 @@ export function useAmmoniaTrendDetection(currentAmmonia: number | null) {
   }, [user, currentAmmonia, ammoniaHistory, selectedShedId]);
 
   const createEarlyWarningAlert = async (risingMinutes: number, percentIncrease: number) => {
-    if (!user) return;
+    if (!user || !scopeFarmId) return;
 
     try {
       const alertData = {
         user_id: user.id,
+        farm_id: scopeFarmId,
         alert_type: 'ammonia' as const,
         severity: 'info' as const,
         message: `Ammonia trending up for ${risingMinutes} min (+${percentIncrease.toFixed(0)}%). Current: ${currentAmmonia?.toFixed(1)} ppm. Monitor closely.`,
@@ -317,7 +318,7 @@ export function useAmmoniaTrendDetection(currentAmmonia: number | null) {
   };
 
   const createAmmoniaAlert = async (result: AmmoniaTrendResult) => {
-    if (!user) return;
+    if (!user || !scopeFarmId) return;
 
     // Throttle alerts to once per hour
     const now = Date.now();
@@ -329,6 +330,7 @@ export function useAmmoniaTrendDetection(currentAmmonia: number | null) {
     try {
       const alertData = {
         user_id: user.id,
+        farm_id: scopeFarmId,
         alert_type: 'ammonia' as const,
         severity: 'warning' as const,
         message: `Ammonia rising trend: Level increased by ${result.percentIncrease.toFixed(0)}% over ${result.risingHours} hours. Current: ${result.currentLevel.toFixed(1)} ppm. Ventilation automatically increased.`,

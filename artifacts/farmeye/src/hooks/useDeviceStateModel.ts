@@ -10,7 +10,7 @@
  */
 
 import { useQuery } from '@tanstack/react-query';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
 import { useSelectedShed } from './useSheds';
@@ -64,6 +64,10 @@ export function useDeviceStateModel() {
   const { selectedShedId } = useSelectedShed();
   const selectedFarmId = useSafeFarmId();
   const lastAcceptedTarget = useRef<{ temp: number | null; time: number }>({ temp: null, time: 0 });
+
+  useEffect(() => {
+    lastAcceptedTarget.current = { temp: null, time: 0 };
+  }, [selectedFarmId, selectedShedId]);
 
   return useQuery({
     queryKey: ['device-state-model', user?.id, selectedFarmId, selectedShedId],

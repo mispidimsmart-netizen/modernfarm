@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useToast } from '@/hooks/use-toast';
 import { SMART_MODE_PROFILES, type SmartModeType } from '@/lib/smartModeProfiles';
 
@@ -11,11 +12,13 @@ export type { SmartModeType, SmartModeProfile } from '@/lib/smartModeProfiles';
 export function useApplySmartMode() {
   const queryClient = useQueryClient();
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { toast } = useToast();
 
   return useMutation({
     mutationFn: async (modeId: SmartModeType) => {
       if (!user) throw new Error('Not authenticated');
+      if (!selectedFarmId) throw new Error('No farm selected');
       
       const profile = SMART_MODE_PROFILES.find(p => p.id === modeId);
       if (!profile) throw new Error('Invalid mode');
@@ -26,14 +29,14 @@ export function useApplySmartMode() {
           ...profile.settings,
           updated_at: new Date().toISOString(),
         })
-        .eq('user_id', user.id);
+        .eq('farm_id', selectedFarmId);
 
       if (error) throw error;
       
       return profile;
     },
     onSuccess: (profile) => {
-      queryClient.invalidateQueries({ queryKey: ['farm-settings'] });
+      queryClient.invalidateQueries({ queryKey: ['farm_settings'] });
       toast({
         title: profile.icon + ' ' + profile.name[language],
         description: language === 'bn' 

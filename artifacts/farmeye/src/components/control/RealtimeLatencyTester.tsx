@@ -78,6 +78,12 @@ export function RealtimeLatencyTester() {
     };
   }, [user, selectedShedId, phase]);
 
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, []);
+
   const runTest = async () => {
     if (!user || !selectedShedId || !selectedFarmId) {
       setError(t('শেড নির্বাচন করুন', 'Select a shed first'));
@@ -101,6 +107,7 @@ export function RealtimeLatencyTester() {
     const { error: insertErr } = await supabase.from('device_commands').insert({
       user_id: user.id,
       farm_id: selectedFarmId,
+      shed_id: selectedShedId,
       device_name: 'Latency Test',
       command_type: 'alarm',
       command_value: target,

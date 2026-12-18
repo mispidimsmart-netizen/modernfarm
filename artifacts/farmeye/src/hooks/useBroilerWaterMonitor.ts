@@ -75,7 +75,7 @@ export function useBroilerWaterMonitor(currentWaterUsage: number | null) {
       if (!user) return null;
       return getWaterUsageForHours(user.id, selectedShedId, windowHours, scopeFarmId);
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
     staleTime: 2 * 60 * 1000, // 2 minutes
     refetchInterval: 5 * 60 * 1000, // Refetch every 5 minutes
   });
@@ -126,11 +126,12 @@ export function useBroilerWaterMonitor(currentWaterUsage: number | null) {
   }, [user, currentWaterUsage, waterHistory, selectedShedId]);
 
   const createHealthAlert = async (result: BroilerWaterResult) => {
-    if (!user) return;
+    if (!user || !scopeFarmId) return;
 
     try {
       const alertData = {
         user_id: user.id,
+        farm_id: scopeFarmId,
         alert_type: 'water' as const,
         severity: 'warning' as const,
         message: `Broiler Water Alert: ${Math.abs(result.percentChange).toFixed(0)}% drop in ${windowHours}h. Current: ${result.currentUsage.toFixed(1)} L/h, Avg: ${result.avgLast6Hours.toFixed(1)} L/h`,

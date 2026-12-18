@@ -52,12 +52,20 @@ export function AlertRulesCard() {
   const [loading, setLoading] = useState(true);
 
   async function load() {
-    if (!selectedFarmId) return;
+    if (!selectedFarmId) {
+      setRules([]);
+      setCfg(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
-    const [{ data: r }, { data: c }] = await Promise.all([
+    const [{ data: r, error: rErr }, { data: c, error: cErr }] = await Promise.all([
       supabase.from('alert_rules').select('*').eq('farm_id', selectedFarmId).order('created_at'),
       supabase.from('alert_channel_config').select('*').eq('farm_id', selectedFarmId).maybeSingle(),
     ]);
+    if (rErr || cErr) {
+      toast.error((rErr || cErr)?.message || t('লোড করতে ব্যর্থ', 'Failed to load'));
+    }
     setRules((r as any) ?? []);
     setCfg(c ?? {
       farm_id: selectedFarmId,
@@ -95,21 +103,41 @@ export function AlertRulesCard() {
   }
 
   async function updateRule(id: string, patch: Partial<Rule>) {
-    const { error } = await supabase.from('alert_rules').update(patch).eq('id', id);
+    if (!selectedFarmId) return;
+    const cleanPatch = { ...patch };
+    if ('threshold_value' in cleanPatch && cleanPatch.threshold_value !== null && !Number.isFinite(cleanPatch.threshold_value)) {
+      cleanPatch.threshold_value = null;
+    }
+    const { error } = await supabase
+      .from('alert_rules')
+      .update(cleanPatch)
+      .eq('id', id)
+      .eq('farm_id', selectedFarmId);
     if (error) toast.error(error.message); else load();
   }
 
   async function deleteRule(id: string) {
+    if (!selectedFarmId) return;
     if (!confirm(t('নিয়মটি মুছে ফেলবেন?', 'Delete this rule?'))) return;
-    await supabase.from('alert_rules').delete().eq('id', id);
-    load();
+    const { error } = await supabase
+      .from('alert_rules')
+      .delete()
+      .eq('id', id)
+      .eq('farm_id', selectedFarmId);
+    if (error) toast.error(error.message);
+    else load();
   }
 
   async function sendTestAlert() {
     if (!selectedFarmId) return;
+    const { data: { user: currentUser }, error: authErr } = await supabase.auth.getUser();
+    if (authErr || !currentUser?.id) {
+      toast.error(t('লগইন পাওয়া যায়নি', 'User session not found'));
+      return;
+    }
     const { error } = await supabase.from('alerts').insert({
       farm_id: selectedFarmId,
-      user_id: (await supabase.auth.getUser()).data.user?.id!,
+      user_id: currentUser.id,
       alert_type: 'temperature' as any,
       severity: 'warning' as any,
       message: 'Test alert from FarmEye',
@@ -290,7 +318,12 @@ export function AlertRulesCard() {
                           <Input
                             type="number"
                             value={r.threshold_value ?? ''}
-                            onChange={(e) => setRules(rules.map(x => x.id === r.id ? { ...x, threshold_value: parseFloat(e.target.value) } : x))}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const parsed = raw === '' ? null : parseFloat(raw);
+                              const nextVal = parsed !== null && Number.isFinite(parsed) ? parsed : null;
+                              setRules(rules.map(x => x.id === r.id ? { ...x, threshold_value: nextVal } : x));
+                            }}
                             onBlur={() => updateRule(r.id, { threshold_value: r.threshold_value })}
                             className="h-8"
                           />

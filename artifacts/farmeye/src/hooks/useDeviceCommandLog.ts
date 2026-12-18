@@ -13,6 +13,7 @@ export interface DeviceCommandLogFilters {
   searchQuery?: string;
   dateFrom?: string;
   dateTo?: string;
+  allowAllFarms?: boolean;
 }
 
 export interface DeviceCommandLogEntry {
@@ -44,8 +45,10 @@ export function useDeviceCommandLog(filters: DeviceCommandLogFilters = {}) {
   // Realtime: subscribe to device_command_log changes for the active farm
   // (or globally when no farm filter is set). Falls back gracefully via the
   // existing 5s polling if realtime drops.
+  const isScopeAllowed = !!filters.farmId || !!filters.allowAllFarms;
   const rtId = useRealtimeInstanceId();
   useEffect(() => {
+    if (!isScopeAllowed) return;
     const farmId = filters.farmId;
     const shedId = filters.shedId;
     const channelKey = shedId ? `shed_${shedId}` : (farmId ?? 'all');
@@ -72,10 +75,11 @@ export function useDeviceCommandLog(filters: DeviceCommandLogFilters = {}) {
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [filters.farmId, filters.shedId, qc, rtId]);
+  }, [filters.farmId, filters.shedId, isScopeAllowed, qc, rtId]);
 
   return useQuery({
     queryKey: ['device-command-log', filters],
+    enabled: isScopeAllowed,
     queryFn: async (): Promise<DeviceCommandLogEntry[]> => {
       let query = supabase
         .from('device_command_log')
@@ -119,9 +123,10 @@ export function useDeviceCommandLog(filters: DeviceCommandLogFilters = {}) {
 }
 
 /** Returns the distinct device names from the command log for a farm (filter dropdown). */
-export function useDeviceCommandDevices(farmId?: string) {
+export function useDeviceCommandDevices(farmId?: string, allowAllFarms?: boolean) {
   return useQuery({
-    queryKey: ['device-command-log-devices', farmId],
+    queryKey: ['device-command-log-devices', farmId, allowAllFarms],
+    enabled: !!farmId || !!allowAllFarms,
     queryFn: async (): Promise<string[]> => {
       let query = supabase
         .from('device_command_log')

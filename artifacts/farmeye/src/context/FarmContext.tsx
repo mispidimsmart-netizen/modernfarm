@@ -37,7 +37,7 @@ interface FarmContextType {
   currentFarm: Farm | null;
 }
 
-const FarmContext = createContext<FarmContextType | undefined>(undefined);
+export const FarmContext = createContext<FarmContextType | undefined>(undefined);
 
 export function FarmProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();

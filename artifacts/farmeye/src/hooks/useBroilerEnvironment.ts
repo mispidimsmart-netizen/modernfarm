@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useToast } from '@/hooks/use-toast';
 import { useActiveBatch } from '@/hooks/useBroilerData';
 import { 
@@ -303,6 +304,7 @@ export function useBroilerEnvironment({
   enabled = true,
 }: UseBroilerEnvironmentProps) {
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { data: activeBatch } = useActiveBatch();
   const { toast } = useToast();
   
@@ -361,7 +363,7 @@ export function useBroilerEnvironment({
   };
 
   const createAlert = async (result: BroilerEnvironmentResult) => {
-    if (!user) return;
+    if (!user || !selectedFarmId) return;
 
     try {
       const severity: 'danger' | 'warning' = 
@@ -371,6 +373,7 @@ export function useBroilerEnvironment({
 
       const alertData = {
         user_id: user.id,
+        farm_id: selectedFarmId,
         alert_type: 'temperature' as const,
         severity,
         message: `Broiler (${batchAge.days}d): ${result.overallMessage.en}`,

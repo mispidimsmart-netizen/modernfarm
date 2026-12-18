@@ -6,6 +6,16 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
 interface Props {
   language: string;
@@ -33,6 +43,7 @@ export function DeviceManagementSection({
 }: Props) {
   const [newDeviceName, setNewDeviceName] = useState('');
   const [selectedShedForDevice, setSelectedShedForDevice] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
 
   const handleAdd = () => {
     if (!newDeviceName) return;
@@ -58,7 +69,9 @@ export function DeviceManagementSection({
           <div className="bg-muted/50 rounded-lg p-3">
             <Signal className="h-4 w-4 mx-auto mb-1 text-green-500" />
             <p className="text-xs text-muted-foreground">{language === 'bn' ? 'সিগন্যাল' : 'Signal'}</p>
-            <p className="font-semibold">{deviceHealth.wifi_signal_strength || '-'}%</p>
+            <p className="font-semibold">
+              {deviceHealth.wifi_signal_strength != null ? `${deviceHealth.wifi_signal_strength} dBm` : '-'}
+            </p>
           </div>
           <div className="bg-muted/50 rounded-lg p-3">
             <Clock className="h-4 w-4 mx-auto mb-1 text-blue-500" />
@@ -150,7 +163,7 @@ export function DeviceManagementSection({
               variant="ghost"
               size="icon"
               className="text-destructive"
-              onClick={() => deleteDeviceToken.mutate(device.id)}
+              onClick={() => setDeleteTarget({ id: device.id, name: device.device_name })}
             >
               <Trash2 size={14} />
             </Button>
@@ -162,6 +175,35 @@ export function DeviceManagementSection({
         <RefreshCw className="mr-2 h-4 w-4" />
         {language === 'bn' ? 'ডিভাইস রিস্টার্ট করুন' : 'Restart Device'}
       </Button>
+
+      <AlertDialog open={!!deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {language === 'bn' ? 'ডিভাইস টোকেন মুছে ফেলবেন?' : 'Delete Device Token?'}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {language === 'bn'
+                ? `"${deleteTarget?.name}" ডিভাইসটি মুছে ফেললে এটি আর ক্লাউডে সংযোগ করতে পারবে না।`
+                : `Deleting "${deleteTarget?.name}" will permanently disconnect this device from cloud sync.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{language === 'bn' ? 'বাতিল' : 'Cancel'}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive hover:bg-destructive/90"
+              onClick={() => {
+                if (deleteTarget) {
+                  deleteDeviceToken.mutate(deleteTarget.id);
+                  setDeleteTarget(null);
+                }
+              }}
+            >
+              {language === 'bn' ? 'মুছে ফেলুন' : 'Delete'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

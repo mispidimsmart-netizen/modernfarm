@@ -89,7 +89,7 @@ export default function OrgSignupPage() {
 
   // Must be logged in
   if (!user) {
-    return <Navigate to="/login?redirect=/org-signup" replace />;
+    return <Navigate to="/login?next=/org-signup" replace />;
   }
 
   // If user already owns an org, send them to org-admin

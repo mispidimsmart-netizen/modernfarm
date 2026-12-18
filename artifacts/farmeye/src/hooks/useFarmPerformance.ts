@@ -81,7 +81,7 @@ export function useFarmPerformance(days: number = 7) {
   return useQuery({
     queryKey: ['farm-performance', user?.id, scopeFarmId, days, isLayer],
     queryFn: async (): Promise<WeeklyPerformance> => {
-      if (!user) throw new Error('Not authenticated');
+      if (!user || !scopeFarmId) throw new Error('Not authenticated or no farm selected');
       
       // Fetch sensor readings for the period
       const { data: readings } = await supabase
@@ -91,18 +91,18 @@ export function useFarmPerformance(days: number = 7) {
         .gte('recorded_at', startDateStr)
         .order('recorded_at', { ascending: true });
       
-      // Fetch alerts count
+      // Fetch alerts count (farm-scoped)
       const { data: alerts } = await supabase
         .from('alerts')
         .select('created_at, severity')
-        .eq('user_id', user.id)
+        .eq('farm_id', scopeFarmId)
         .gte('created_at', startDateStr);
       
-      // Fetch daily summaries if available
+      // Fetch daily summaries if available (farm-scoped)
       const { data: dailySummaries } = await supabase
         .from('daily_summary')
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', scopeFarmId)
         .gte('summary_date', startDateStr);
       
       // Aggregate readings by day
@@ -301,7 +301,7 @@ export function useFarmPerformance(days: number = 7) {
         metrics,
       };
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
     staleTime: 5 * 60 * 1000, // 5 minutes
   });
 }

@@ -38,19 +38,19 @@ export function useCostAnalytics(days: number = 30): CostAnalytics {
       if (error) throw error;
       return data;
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
   });
 
-  // Current device status for fan speed
+  // Current device status for fan speed (farm-scoped)
   const { data: deviceStatus } = useQuery({
-    queryKey: ['device-status-current', user?.id],
+    queryKey: ['device-status-current', user?.id, scopeFarmId],
     queryFn: async () => {
-      if (!user) return null;
+      if (!user || !scopeFarmId) return null;
 
       const { data, error } = await supabase
         .from('device_status')
         .select('fan_on, fan_speed, updated_at')
-        .eq('user_id', user.id)
+        .eq('farm_id', scopeFarmId)
         .order('updated_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -58,7 +58,7 @@ export function useCostAnalytics(days: number = 30): CostAnalytics {
       if (error) throw error;
       return data;
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
   });
 
   return buildCostAnalytics({

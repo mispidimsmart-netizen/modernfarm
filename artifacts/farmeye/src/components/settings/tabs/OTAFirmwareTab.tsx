@@ -1,3 +1,4 @@
+import { useContext } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
@@ -11,8 +12,10 @@ import { Progress } from '@/components/ui/progress';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
-import { useUserPermissions } from '@/hooks/useUserPermissions';
+import { ShedContext } from '@/hooks/useSheds';
+import { usePlatformRole } from '@/hooks/usePlatformRole';
 import { useAllDeviceHealth } from '@/hooks/useDeviceHealth';
+import { isDeviceOnline } from '@/lib/deviceFreshness';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -161,12 +164,14 @@ function OtaProgressTimeline({ stage, progress, language, targetVersion }: OtaPr
 export function OTAFirmwareTab() {
   const { language, user } = useAuth();
   const { selectedFarmId } = useFarmContext();
-  const { data: permissions } = useUserPermissions();
+  const shedCtx = useContext(ShedContext);
+  const selectedShedId = shedCtx?.selectedShedId ?? null;
+  const { data: platformRole } = usePlatformRole();
   const { data: deviceHealthList } = useAllDeviceHealth();
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const isAdmin = permissions?.role === 'admin';
+  const isAdmin = !!platformRole?.isSuperAdmin;
   const t = (bn: string, en: string) => (language === 'bn' ? bn : en);
 
   // Latest active firmware in registry (informational — same source admin uses)
@@ -195,10 +200,36 @@ export function OTAFirmwareTab() {
       });
       return;
     }
+
+    let resolvedDeviceName = 'ESP32';
+    let tokenQuery = supabase
+      .from('device_tokens')
+      .select('device_name')
+      .eq('farm_id', selectedFarmId)
+      .eq('is_active', true);
+    if (selectedShedId) {
+      tokenQuery = tokenQuery.eq('shed_id', selectedShedId);
+    }
+    const { data: matchedTokens } = await tokenQuery.limit(1);
+    if (matchedTokens?.[0]?.device_name) {
+      resolvedDeviceName = matchedTokens[0].device_name;
+    } else if (selectedShedId) {
+      const { data: farmTokens } = await supabase
+        .from('device_tokens')
+        .select('device_name')
+        .eq('farm_id', selectedFarmId)
+        .eq('is_active', true)
+        .limit(1);
+      if (farmTokens?.[0]?.device_name) {
+        resolvedDeviceName = farmTokens[0].device_name;
+      }
+    }
+
     const { error } = await supabase.from('device_commands').insert({
       user_id: user.id,
       farm_id: selectedFarmId,
-      device_name: 'ESP32',
+      shed_id: selectedShedId ?? null,
+      device_name: resolvedDeviceName,
       command_type: 'ota_check',
       command_value: true,
       executed: false,
@@ -307,7 +338,7 @@ export function OTAFirmwareTab() {
                         <div className="min-w-0">
                           <p className="font-mono text-sm truncate">{d.firmware_version}</p>
                           <p className="text-xs text-muted-foreground">
-                            {d.is_online
+                            {isDeviceOnline(d)
                               ? t('🟢 অনলাইন', '🟢 Online')
                               : t('⚫ অফলাইন', '⚫ Offline')}
                           </p>

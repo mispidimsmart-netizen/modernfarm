@@ -73,8 +73,9 @@ async function getDailyWaterTotals(
     const end = endOfDay(date);
     
     const readings = await getWaterUsageForPeriod(userId, shedId, start, end, farmId);
-    const total = readings.length > 0 
-      ? readings.reduce((sum, val) => sum + val, 0) / readings.length * 24 // Approximate daily total
+    // Keep hourly L/h units aligned with currentWaterUsage (L/h)
+    const total = readings.length > 0
+      ? readings.reduce((sum, val) => sum + val, 0) / readings.length
       : 0;
 
     results.push({
@@ -107,7 +108,7 @@ export function useWaterAnomalyDetection(currentWaterUsage: number | null) {
       if (!user) return null;
       return getDailyWaterTotals(user.id, selectedShedId, 4, scopeFarmId); // Today + 3 previous days
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
     staleTime: 5 * 60 * 1000, // 5 minutes
     refetchInterval: 10 * 60 * 1000, // Refetch every 10 minutes
   });
@@ -161,11 +162,12 @@ export function useWaterAnomalyDetection(currentWaterUsage: number | null) {
   }, [user, currentWaterUsage, waterHistory, selectedShedId, anomalyThreshold]);
 
   const createHealthAlert = async (result: WaterAnomalyResult) => {
-    if (!user) return;
+    if (!user || !scopeFarmId) return;
 
     try {
       const alertData = {
         user_id: user.id,
+        farm_id: scopeFarmId,
         alert_type: 'water' as const,
         severity: 'warning' as const,
         message: `Water usage anomaly: ${result.percentChange.toFixed(0)}% change from 3-day average. Current: ${result.todayUsage.toFixed(1)} L/h, Avg: ${result.last3DaysAvg.toFixed(1)} L/h`,

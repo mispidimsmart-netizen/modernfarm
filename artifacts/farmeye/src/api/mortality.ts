@@ -13,13 +13,13 @@ import { daysAgoDate, type MortalityRecord } from './types';
  * multi-farm account mix every farm's deaths into one mortality figure.
  */
 export async function listMortalityRecords(days: number, farmId?: string | null): Promise<any[]> {
-  let q = supabase
+  if (!farmId) return [];
+  const { data, error } = await supabase
     .from('mortality_records')
     .select('*, sheds:shed_id(farm_id, farm_type)')
+    .eq('farm_id', farmId)
     .gte('record_date', daysAgoDate(days))
     .order('record_date', { ascending: false });
-  if (farmId) q = q.eq('farm_id', farmId);
-  const { data, error } = await q;
   if (error) throw error;
   return data ?? [];
 }

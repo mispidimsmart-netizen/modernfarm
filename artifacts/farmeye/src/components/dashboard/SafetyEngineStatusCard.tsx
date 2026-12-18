@@ -3,7 +3,9 @@ import { ShieldCheck, ShieldAlert, Cpu, Wifi, WifiOff, AlertTriangle } from 'luc
 import { useAuth } from '@/context/AuthContext';
 import { useFarmSettings } from '@/hooks/useFarmData';
 import { useAllDeviceHealth } from '@/hooks/useDeviceHealth';
+import { useAutomationMode } from '@/hooks/useAutomationMode';
 import { useFarmContext } from '@/context/FarmContext';
+import { isDeviceOnline } from '@/lib/deviceFreshness';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { formatDistanceToNow } from 'date-fns';
@@ -26,6 +28,8 @@ export function SafetyEngineStatusCard() {
   const { selectedFarmId } = useFarmContext();
   const { data: settings } = useFarmSettings();
   const { data: healthList } = useAllDeviceHealth();
+  const { data: automationMode } = useAutomationMode();
+  const isManualMode = automationMode === 'MANUAL';
   const queryClient = useQueryClient();
   const rtId = useRealtimeInstanceId();
 
@@ -57,8 +61,9 @@ export function SafetyEngineStatusCard() {
   const device = farmHealth[0] as any | undefined;
 
   const fwVersion = device?.firmware_version || (isBn ? 'অজানা' : 'unknown');
-  const isOnline = !!device?.is_online;
-  const lastSeen = device?.last_seen_at ? new Date(device.last_seen_at) : null;
+  const isOnline = isDeviceOnline(device);
+  const lastSeenTs = device?.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
+  const lastSeen = Number.isFinite(lastSeenTs) ? new Date(lastSeenTs) : null;
 
   return (
     <Card
@@ -93,13 +98,17 @@ export function SafetyEngineStatusCard() {
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              {enabled
+              {isManualMode
                 ? (isBn
-                    ? 'স্বয়ংক্রিয় সুরক্ষা সক্রিয়'
-                    : 'Automatic protections active')
-                : (isBn
-                    ? 'শুধু ম্যানুয়াল ও schedule কাজ করছে'
-                    : 'Only manual and schedule are active')}
+                    ? 'ম্যানুয়াল মোড — শুধু সাইরেন সতর্কতা সক্রিয় (রিলে অপারেটর নিয়ন্ত্রণ করেন)'
+                    : 'Manual mode — siren alerts only (operator controls relays)')
+                : enabled
+                  ? (isBn
+                      ? 'স্বয়ংক্রিয় সুরক্ষা সক্রিয়'
+                      : 'Automatic protections active')
+                  : (isBn
+                      ? 'শুধু ম্যানুয়াল ও schedule কাজ করছে'
+                      : 'Only manual and schedule are active')}
             </p>
           </div>
         </div>

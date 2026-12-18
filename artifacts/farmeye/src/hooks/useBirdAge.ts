@@ -113,10 +113,10 @@ export function useUpdateBirdAge() {
       queryClient.invalidateQueries({ queryKey: ['flock-info'] }),
       queryClient.invalidateQueries({ queryKey: ['broiler-batch-active'] }),
       queryClient.invalidateQueries({ queryKey: ['broiler-batches'] }),
-      queryClient.invalidateQueries({ queryKey: ['lighting-schedule'] }),
+      queryClient.invalidateQueries({ queryKey: ['lighting_schedule'] }),
       queryClient.invalidateQueries({ queryKey: ['lighting-curve'] }),
       queryClient.invalidateQueries({ queryKey: ['daily-summary'] }),
-      queryClient.invalidateQueries({ queryKey: ['farm-settings'] }),
+      queryClient.invalidateQueries({ queryKey: ['farm_settings'] }),
     ]);
   };
 

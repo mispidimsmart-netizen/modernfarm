@@ -184,10 +184,10 @@ export const PhaseCRoadmapPanel = () => {
 
         {!loading && tracks.map(({ meta, items }) => {
           const Icon = ICONS[meta.track_icon] || Radio;
-          const total = items.length || 1;
+          const total = items.length;
           const done = items.filter((i) => i.status === 'done').length;
           const inProgress = items.filter((i) => i.status === 'in_progress').length;
-          const pct = Math.round(((done + inProgress * 0.5) / total) * 100);
+          const pct = total === 0 ? 0 : Math.round(((done + inProgress * 0.5) / total) * 100);
           const isOpen = openTrack === meta.track_id;
 
           return (

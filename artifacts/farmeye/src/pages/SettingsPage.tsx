@@ -335,7 +335,11 @@ export function SettingsPage() {
                 </TabsTrigger>
               </TabsList>
 
-              <div className={!canEditSettings ? 'pointer-events-none opacity-60 select-none' : ''} aria-disabled={!canEditSettings}>
+              <div
+                className={!canEditSettings ? 'pointer-events-none opacity-60 select-none' : ''}
+                aria-disabled={!canEditSettings}
+                {...(!canEditSettings ? { inert: '' as unknown as boolean } : {})}
+              >
 
 
               <TabsContent value="farm-setup" className="space-y-4">

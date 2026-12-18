@@ -190,3 +190,53 @@ describe('firmwareBuilder — urls and filenames', () => {
     }
   });
 });
+
+describe('firmwareBuilder — C++ escaping, secret sanitization & replacement safety', () => {
+  it('escapes CR/LF and quotes/backslashes in C++ credentials and sanitizes */ in header comments', () => {
+    const out = buildV8Firmware(V8_TEMPLATE, {
+      ...base,
+      ssid: 'Farm\r\nWiFi"\\Test',
+      shedName: 'Shed */ Evil',
+      deviceToken: 'tok_$$$&test_1234',
+    });
+    expect(out).toContain('const char* WIFI_SSID     = "Farm\\r\\nWiFi\\"\\\\Test";');
+    expect(out).toContain('"tok_$$$&test_1234";  // Auto-configured');
+    const headerEnd = out.indexOf('*/');
+    const beforeHeaderEnd = out.slice(0, headerEnd);
+    expect(beforeHeaderEnd).not.toContain('Shed */ Evil');
+    expect(beforeHeaderEnd).toContain('Shed * / Evil');
+  });
+
+  it('keeps replacement patterns ($&, $$) verbatim in v10 firmware builder', () => {
+    const out = buildV10Firmware(V10_TEMPLATE, {
+      ...base,
+      ssid: 'WiFi$&Net',
+      password: 'Pass$$Word',
+      deviceToken: 'tok_$1_abc',
+      shedId: 'shed_$&_1',
+    });
+    expect(out).toContain('const char* WIFI_SSID      = "WiFi$&Net";');
+    expect(out).toContain('const char* WIFI_PASS      = "Pass$$Word";');
+    expect(out).toContain('const char* DEVICE_TOKEN   = "tok_$1_abc";');
+    expect(out).toContain('const char* SHED_ID        = "shed_$&_1";');
+  });
+
+  it('does NOT inject DEVICE_SECRET in OTA mode and handles whitespace in USE_HARDCODED_TOKEN', () => {
+    const templateWithSecret =
+      V8_REAL_TEMPLATE + '\nconst char* DEVICE_SECRET  = "";\n';
+    const otaOut = buildV8Firmware(templateWithSecret, {
+      ...base,
+      firmwareMode: 'ota',
+      deviceSecret: 'super_secret_$&_value',
+    });
+    expect(otaOut).toContain('#define USE_HARDCODED_TOKEN false');
+    expect(otaOut).not.toContain('super_secret_$&_value');
+
+    const hcOut = buildV8Firmware(templateWithSecret, {
+      ...base,
+      firmwareMode: 'hardcoded',
+      deviceSecret: 'super_secret_$&_value',
+    });
+    expect(hcOut).toContain('const char* DEVICE_SECRET  = "super_secret_$&_value";');
+  });
+});

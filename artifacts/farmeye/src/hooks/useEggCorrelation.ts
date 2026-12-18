@@ -70,24 +70,24 @@ export function useEggCorrelation(days: number = 30) {
   const { user } = useAuth();
   const scopeFarmId = useSensorScopeFarmId();
 
-  // Fetch last N days of egg production
+  // Fetch last N days of egg production (farm-scoped)
   const { data: eggData } = useQuery({
-    queryKey: ['egg-correlation-eggs', user?.id, days],
+    queryKey: ['egg-correlation-eggs', user?.id, scopeFarmId, days],
     queryFn: async () => {
-      if (!user) return [];
+      if (!user || !scopeFarmId) return [];
       const startDate = format(subDays(new Date(), days), 'yyyy-MM-dd');
       
       const { data, error } = await supabase
         .from('egg_production')
         .select('production_date, total_eggs')
-        .eq('user_id', user.id)
+        .eq('farm_id', scopeFarmId)
         .gte('production_date', startDate)
         .order('production_date', { ascending: true });
 
       if (error) throw error;
       return data || [];
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -95,7 +95,7 @@ export function useEggCorrelation(days: number = 30) {
   const { data: sensorData } = useQuery({
     queryKey: ['egg-correlation-sensors', user?.id, scopeFarmId, days],
     queryFn: async () => {
-      if (!user) return [];
+      if (!user || !scopeFarmId) return [];
       const startDate = subDays(new Date(), days);
       
       const { data, error } = await supabase
@@ -108,7 +108,7 @@ export function useEggCorrelation(days: number = 30) {
       if (error) throw error;
       return data || [];
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
     staleTime: 5 * 60 * 1000,
   });
 

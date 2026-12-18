@@ -110,30 +110,36 @@ export function StepSetChickAge({ onComplete }: { onComplete: () => void }) {
       return;
     }
     setSaving(true);
-    // Scope the update to the selected farm — never all farms of this user.
-    const { data, error } = await supabase
-      .from('flock_info')
-      .update({ age_weeks: parseInt(ageWeeks) || 0 })
-      .eq('farm_id', selectedFarmId)
-      .select('id');
+    // Scope updates to the selected farm — never all farms of this user.
+    const [flockRes, shedRes] = await Promise.all([
+      supabase
+        .from('flock_info')
+        .update({ age_weeks: parseInt(ageWeeks, 10) || 0 })
+        .eq('farm_id', selectedFarmId)
+        .select('id'),
+      supabase
+        .from('sheds')
+        .update({ farm_type: farmType })
+        .eq('farm_id', selectedFarmId),
+    ]);
     setSaving(false);
 
-    if (error) {
+    if (flockRes.error || shedRes.error) {
       toast({
         title: language === 'bn' ? 'সংরক্ষণ ব্যর্থ হয়েছে' : 'Save failed',
-        description: error.message,
+        description: (flockRes.error || shedRes.error)?.message,
         variant: 'destructive',
       });
       return;
     }
-    if (!data || data.length === 0) {
+    if (!flockRes.data || flockRes.data.length === 0) {
       toast({
         title: language === 'bn' ? 'এই খামারের ফ্লক তথ্য পাওয়া যায়নি' : 'No flock record for this farm',
         variant: 'destructive',
       });
       return;
     }
-    toast({ title: language === 'bn' ? '✅ বয়স সেট হয়েছে' : '✅ Age set' });
+    toast({ title: language === 'bn' ? '✅ বয়স ও খামারের ধরণ সেট হয়েছে' : '✅ Age & farm type saved' });
     onComplete();
   };
 
@@ -169,14 +175,56 @@ export function StepSetChickAge({ onComplete }: { onComplete: () => void }) {
   );
 }
 
+const PROFILE_PRESETS: Record<string, {
+  profile_override: string;
+  temperature_max: number;
+  temperature_min: number;
+  ammonia_max: number;
+}> = {
+  conservative: { profile_override: 'conservative', temperature_max: 32, temperature_min: 19, ammonia_max: 20 },
+  balanced: { profile_override: 'balanced', temperature_max: 34, temperature_min: 18, ammonia_max: 25 },
+  aggressive: { profile_override: 'aggressive', temperature_max: 35, temperature_min: 17, ammonia_max: 28 },
+};
+
 export function StepAutomationProfile({ onComplete }: { onComplete: () => void }) {
-  const { language } = useAuth();
+  const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
+  const { toast } = useToast();
   const [profile, setProfile] = useState<string>('balanced');
+  const [saving, setSaving] = useState(false);
+
+  const handleSaveProfile = async () => {
+    if (!user || !selectedFarmId) {
+      toast({
+        title: language === 'bn' ? 'খামার নির্বাচন করুন' : 'Select a farm first',
+        variant: 'destructive',
+      });
+      return;
+    }
+    setSaving(true);
+    const preset = PROFILE_PRESETS[profile] ?? PROFILE_PRESETS.balanced;
+    const { error } = await supabase
+      .from('farm_settings')
+      .update(preset)
+      .eq('farm_id', selectedFarmId);
+    setSaving(false);
+    if (error) {
+      toast({
+        title: language === 'bn' ? 'প্রোফাইল সংরক্ষণ ব্যর্থ হয়েছে' : 'Failed to save profile',
+        description: error.message,
+        variant: 'destructive',
+      });
+      return;
+    }
+    toast({ title: language === 'bn' ? '✅ অটোমেশন প্রোফাইল সংরক্ষিত হয়েছে' : '✅ Automation profile saved' });
+    onComplete();
+  };
 
   return (
     <div className="space-y-3">
       {SETUP_AUTOMATION_PROFILES.map(p => (
         <button
+          type="button"
           key={p.id}
           onClick={() => setProfile(p.id)}
           className={`w-full flex items-start gap-3 rounded-xl border p-4 transition-colors text-left ${
@@ -190,8 +238,8 @@ export function StepAutomationProfile({ onComplete }: { onComplete: () => void }
           </div>
         </button>
       ))}
-      <Button onClick={onComplete} className="w-full h-12 text-base rounded-xl mt-2">
-        {language === 'bn' ? '⚙️ প্রোফাইল সিলেক্ট →' : '⚙️ Select Profile →'}
+      <Button onClick={handleSaveProfile} disabled={saving} className="w-full h-12 text-base rounded-xl mt-2">
+        {saving ? <Loader2 className="h-5 w-5 animate-spin" /> : (language === 'bn' ? '⚙️ প্রোফাইল সিলেক্ট →' : '⚙️ Select Profile →')}
       </Button>
     </div>
   );

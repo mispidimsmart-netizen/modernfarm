@@ -398,6 +398,7 @@ export function FarmManagementPage() {
       <HealthSheet 
         open={activeSheet === 'mortality' || activeSheet === 'medicine'} 
         onOpenChange={(open) => !open && setActiveSheet(null)} 
+        initialTab={activeSheet === 'medicine' ? 'usage' : 'mortality'}
       />
       <FinanceSheet 
         open={activeSheet === 'finance'} 

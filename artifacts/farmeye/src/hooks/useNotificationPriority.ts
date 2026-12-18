@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useToast } from '@/hooks/use-toast';
 
 import {
@@ -75,44 +76,51 @@ export const PRIORITY_CHANNELS: Record<NotificationPriority, { push: boolean; sm
 
 export function useEscalationConfig() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
 
   return useQuery({
-    queryKey: ['escalation-config', user?.id],
+    queryKey: ['escalation-config', user?.id, selectedFarmId],
     queryFn: async (): Promise<EscalationConfig | null> => {
-      if (!user) return null;
+      if (!user || !selectedFarmId) return null;
       const { data, error } = await (supabase.from('notification_escalation_config') as any)
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', selectedFarmId)
+        .order('created_at', { ascending: false })
+        .limit(1)
         .maybeSingle();
       if (error) throw error;
       return data as EscalationConfig | null;
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 
 export function useUpdateEscalationConfig() {
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
   return useMutation({
     mutationFn: async (updates: Partial<EscalationConfig>) => {
       if (!user) throw new Error('Not authenticated');
+      if (!selectedFarmId) throw new Error('No farm selected');
 
       const { data: existing } = await (supabase.from('notification_escalation_config') as any)
         .select('id')
-        .eq('user_id', user.id)
+        .eq('farm_id', selectedFarmId)
+        .order('created_at', { ascending: false })
+        .limit(1)
         .maybeSingle();
 
       if (existing) {
         const { error } = await (supabase.from('notification_escalation_config') as any)
           .update(updates)
-          .eq('user_id', user.id);
+          .eq('id', existing.id);
         if (error) throw error;
       } else {
         const { error } = await (supabase.from('notification_escalation_config') as any)
-          .insert({ user_id: user.id, ...updates });
+          .insert({ user_id: user.id, farm_id: selectedFarmId, ...updates });
         if (error) throw error;
       }
     },
@@ -131,37 +139,41 @@ export function useUpdateEscalationConfig() {
 
 export function useDeliveryLog(limit = 20) {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
 
   return useQuery({
-    queryKey: ['delivery-log', user?.id, limit],
+    queryKey: ['delivery-log', user?.id, selectedFarmId, limit],
     queryFn: async (): Promise<DeliveryLogEntry[]> => {
-      if (!user) return [];
+      if (!user || !selectedFarmId) return [];
       const { data, error } = await (supabase.from('notification_delivery_log') as any)
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', selectedFarmId)
         .order('created_at', { ascending: false })
         .limit(limit);
       if (error) throw error;
       return (data || []) as DeliveryLogEntry[];
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 
 export function useEscalationTracker() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
 
   return useQuery({
-    queryKey: ['escalation-tracker', user?.id],
+    queryKey: ['escalation-tracker', user?.id, selectedFarmId],
     queryFn: async (): Promise<EscalationTracker | null> => {
-      if (!user) return null;
+      if (!user || !selectedFarmId) return null;
       const { data, error } = await (supabase.from('notification_escalation_tracker') as any)
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', selectedFarmId)
+        .order('updated_at', { ascending: false })
+        .limit(1)
         .maybeSingle();
       if (error) throw error;
       return data as EscalationTracker | null;
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }

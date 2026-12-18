@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 
 export interface PowerOutage {
   id: string;
@@ -115,17 +116,18 @@ export function usePowerStats() {
 // Estimate battery backup time
 export function useBatteryBackupEstimate() {
   const { user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
 
   return useQuery({
-    queryKey: ['battery-backup-estimate', user?.id],
+    queryKey: ['battery-backup-estimate', user?.id, selectedFarmId],
     queryFn: async () => {
-      if (!user) return null;
+      if (!user || !selectedFarmId) return null;
       
-      // Get device health with battery info
+      // Get device health with battery info (farm-scoped)
       const { data: devices, error } = await supabase
         .from('device_health')
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', selectedFarmId)
         .not('battery_percentage', 'is', null);
       
       if (error) throw error;
@@ -149,7 +151,7 @@ export function useBatteryBackupEstimate() {
         deviceCount: devices.length,
       };
     },
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
     refetchInterval: 30000,
   });
 }

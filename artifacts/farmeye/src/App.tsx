@@ -421,8 +421,20 @@ const App = () => {
       console.error('[App] Unhandled rejection:', event.reason);
       event.preventDefault();
     };
+    const handleSignOut = () => {
+      queryClient.clear();
+      try {
+        localStorage.removeItem('farmeye-query-cache-v1');
+      } catch {
+        // Ignore storage error
+      }
+    };
     window.addEventListener('unhandledrejection', handleRejection);
-    return () => window.removeEventListener('unhandledrejection', handleRejection);
+    window.addEventListener('farmeye-auth-signout', handleSignOut);
+    return () => {
+      window.removeEventListener('unhandledrejection', handleRejection);
+      window.removeEventListener('farmeye-auth-signout', handleSignOut);
+    };
   }, []);
 
   return (

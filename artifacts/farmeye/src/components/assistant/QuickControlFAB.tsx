@@ -2,10 +2,13 @@ import { useState, useContext } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Zap, Fan, Flame, Lightbulb, X, Loader2, Droplets, ArrowUpFromDot, Bot, Hand } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { ShedContext } from '@/hooks/useSheds';
-import { useRealtimeDeviceStatus } from '@/hooks/useRealtimeSensorData';
+import { ShedContext, useSheds } from '@/hooks/useSheds';
+import { useRealtimeDeviceStatus, useRealtimeSensorData } from '@/hooks/useRealtimeSensorData';
 import { useSendDeviceCommand } from '@/hooks/useDeviceCommands';
 import { useAutomationMode } from '@/hooks/useAutomationMode';
+import { useFarmSettings } from '@/hooks/useFarmData';
+import { usePermissions } from '@/hooks/usePermissions';
+import { evaluateSafetyLock } from '@/lib/deviceSafetyLock';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -59,32 +62,21 @@ const actions: QuickAction[] = [
 export function QuickControlFAB() {
   const { language } = useAuth();
   const selectedShedId = useContext(ShedContext)?.selectedShedId ?? undefined;
+  const { data: sheds } = useSheds();
+  const { canChangeHardware } = usePermissions();
   const { status: deviceStatus } = useRealtimeDeviceStatus();
+  const { sensorData } = useRealtimeSensorData();
+  const { data: farmSettings } = useFarmSettings();
   const { mutateAsync: sendCommand, isPending } = useSendDeviceCommand();
   const { data: automationMode } = useAutomationMode();
   const isManualMode = automationMode === 'MANUAL';
   const [isOpen, setIsOpen] = useState(false);
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
 
-  const handleToggle = async (key: QuickAction['key']) => {
-    setLoadingKey(key);
-    
-    const currentState = getDeviceState(key);
-    const newState = !currentState;
-    
-    try {
-      await sendCommand({
-        commandType: key,
-        commandValue: newState,
-        shedId: selectedShedId,
-        deviceName: 'Shed A',
-      });
-    } catch (error) {
-      toast.error(language === 'bn' ? 'কমান্ড পাঠাতে ব্যর্থ' : 'Failed to send command');
-    } finally {
-      setLoadingKey(null);
-    }
-  };
+  if (!canChangeHardware) return null;
+
+  const activeShed = sheds?.find((s) => s.id === selectedShedId) ?? sheds?.[0];
+  const resolvedDeviceName = activeShed?.name_en || activeShed?.name || 'ESP32';
 
   const getDeviceState = (key: QuickAction['key']) => {
     switch (key) {
@@ -94,6 +86,41 @@ export function QuickControlFAB() {
       case 'ceiling_fan': return deviceStatus.ceilingFan;
       case 'sprinkler': return deviceStatus.sprinkler;
       default: return false;
+    }
+  };
+
+  const handleToggle = async (key: QuickAction['key']) => {
+    const currentState = getDeviceState(key);
+    const newState = !currentState;
+
+    if (!newState && !isManualMode) {
+      const lock = evaluateSafetyLock({
+        deviceKey: key,
+        temperature: sensorData.temperature,
+        ammonia: sensorData.ammonia,
+        tempMax: farmSettings?.temperature_max ?? 33,
+        ammoniaMax: farmSettings?.ammonia_max ?? 25,
+        engineEnabled: (farmSettings as any)?.safety_engine_enabled,
+        mode: 'AUTO',
+      });
+      if (lock.isSafetyLocked && lock.reason) {
+        toast.error(language === 'bn' ? lock.reason.bn : lock.reason.en);
+        return;
+      }
+    }
+
+    setLoadingKey(key);
+    try {
+      await sendCommand({
+        commandType: key,
+        commandValue: newState,
+        shedId: selectedShedId,
+        deviceName: resolvedDeviceName,
+      });
+    } catch (error) {
+      toast.error(language === 'bn' ? 'কমান্ড পাঠাতে ব্যর্থ' : 'Failed to send command');
+    } finally {
+      setLoadingKey(null);
     }
   };
 

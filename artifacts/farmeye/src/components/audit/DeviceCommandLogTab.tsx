@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
 import { useSheds } from '@/hooks/useSheds';
+import { usePlatformRole } from '@/hooks/usePlatformRole';
 import {
   useDeviceCommandLog,
   useDeviceCommandDevices,
@@ -74,6 +75,8 @@ const statusConfig: Record<
 
 export function DeviceCommandLogTab() {
   const { language } = useAuth();
+  const { data: platformRole } = usePlatformRole();
+  const isSuperAdmin = !!platformRole?.isSuperAdmin;
   const isBn = language === 'bn';
 
   let farmCtx: ReturnType<typeof useFarmContext> | null = null;
@@ -90,8 +93,10 @@ export function DeviceCommandLogTab() {
     farmId: defaultFarmId,
   });
 
-  const { data: logs, isLoading, refetch, isFetching } = useDeviceCommandLog(filters);
-  const { data: deviceNames } = useDeviceCommandDevices(filters.farmId);
+  const allowAllFarms = isSuperAdmin && !filters.farmId;
+  const effectiveFilters: DeviceCommandLogFilters = { ...filters, allowAllFarms };
+  const { data: logs, isLoading, refetch, isFetching } = useDeviceCommandLog(effectiveFilters);
+  const { data: deviceNames } = useDeviceCommandDevices(filters.farmId, allowAllFarms);
   const { data: sheds = [] } = useSheds();
 
   const stats = useMemo(() => {

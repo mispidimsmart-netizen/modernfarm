@@ -8,14 +8,14 @@ import { supabase } from '@/integrations/supabase/client';
 import { daysAgoDate, type EggProduction } from './types';
 
 export async function listEggProduction(days: number, farmId: string | null): Promise<EggProduction[]> {
-  let q = supabase
+  if (!farmId) return [];
+  const { data, error } = await supabase
     .from('egg_production')
     .select('*')
+    .eq('farm_id', farmId)
     .gte('production_date', daysAgoDate(days))
     .order('production_date', { ascending: false });
-  if (farmId) q = q.eq('farm_id', farmId);
 
-  const { data, error } = await q;
   if (error) throw error;
   return (data ?? []) as EggProduction[];
 }

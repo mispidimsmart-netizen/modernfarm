@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -34,11 +34,27 @@ interface AdminDashboardTabsProps {
   language: 'bn' | 'en';
 }
 
+const VALID_ADMIN_TABS = new Set([
+  'users', 'analytics', 'notify', 'system', 'security', 'firmware', 'pcb-design', 'payments', 'guide', 'docs',
+]);
+
 export function AdminDashboardTabs({ language }: AdminDashboardTabsProps) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab');
+  const activeTab = requestedTab && VALID_ADMIN_TABS.has(requestedTab) ? requestedTab : 'users';
 
   return (
-    <Tabs defaultValue="users" className="w-full">
+    <Tabs
+      value={activeTab}
+      onValueChange={(nextTab) => {
+        const next = new URLSearchParams(searchParams);
+        if (nextTab === 'users') next.delete('tab');
+        else next.set('tab', nextTab);
+        setSearchParams(next, { replace: true });
+      }}
+      className="w-full"
+    >
       <TabsList className="bg-slate-900/80 border border-white/10 flex flex-wrap h-auto gap-1 p-1.5 rounded-xl shadow-lg w-full justify-start">
         <TabsTrigger value="users" className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-violet-500 data-[state=active]:to-purple-600 data-[state=active]:text-white text-slate-300 hover:text-white rounded-lg">
           <Users className="w-4 h-4 mr-2" />

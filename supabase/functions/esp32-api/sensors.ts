@@ -50,18 +50,6 @@ export async function handleSensorData(
   try {
     // Support both water_usage and water_flow field names
     const waterUsage = body.water_usage ?? body.water_flow ?? 0;
-    
-    // Validate sensor data
-    if (
-      typeof body.temperature !== 'number' ||
-      typeof body.humidity !== 'number' ||
-      typeof body.ammonia !== 'number'
-    ) {
-      return new Response(
-        JSON.stringify({ error: 'Invalid sensor data format', code: 'INVALID_DATA' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 🏭 MULTI-SHED SUPPORT
@@ -106,6 +94,45 @@ export async function handleSensorData(
       );
     }
     shedName = shedInfo.name || shedInfo.name_en;
+
+    // Short-circuit failed sensor ticks BEFORE requiring numeric readings,
+    // writing NaN/sentinel rows, or evaluating HSI/threshold alerts.
+    if (body.sensor_error === true) {
+      if (typeof body.power_status === 'string' && body.power_status.trim()) {
+        const powerOn = body.power_status.trim().toUpperCase() === 'ON';
+        await supabase
+          .from('device_status')
+          .update({ power_on: powerOn, updated_at: new Date().toISOString() })
+          .eq('farm_id', farmId)
+          .eq('shed_id', shedId);
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          message: 'Sensor error acknowledged (reading skipped)',
+          sensor_error: true,
+          alerts_created: 0,
+          farm_id: farmId,
+          shed_id: shedId,
+          shed_name: shedName,
+          device_id: boundDeviceName,
+          received_at: new Date().toISOString(),
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Validate finite numeric sensor data for normal telemetry ticks
+    if (
+      typeof body.temperature !== 'number' || !Number.isFinite(body.temperature) ||
+      typeof body.humidity !== 'number' || !Number.isFinite(body.humidity) ||
+      typeof body.ammonia !== 'number' || !Number.isFinite(body.ammonia)
+    ) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid sensor data format', code: 'INVALID_DATA' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
 
 
     // Insert sensor reading with shed_id
@@ -203,8 +230,8 @@ export async function handleSensorData(
     }
 
     // Handle power_status if provided - update for specific shed
-    if (body.power_status) {
-      const powerOn = body.power_status.toUpperCase() === 'ON';
+    if (typeof body.power_status === 'string' && body.power_status.trim()) {
+      const powerOn = body.power_status.trim().toUpperCase() === 'ON';
       
       const powerQuery = supabase
         .from('device_status')
@@ -215,23 +242,37 @@ export async function handleSensorData(
       
       await powerQuery;
 
-      // Create alert for power failure with shed info
+      // Create alert for power failure with shed info (dedupe within 15 min)
       if (!powerOn) {
-        const alertData: Record<string, any> = {
-          user_id: userId,
-          farm_id: farmId,
-          shed_id: shedId,
-          alert_type: 'power',
-          severity: 'danger',
-          message: shedName 
-            ? `Power failure detected in ${shedName}!`
-            : 'Power failure detected!',
-          message_bn: shedName 
-            ? `${shedName}-এ বিদ্যুৎ বিভ্রাট সনাক্ত হয়েছে!`
-            : 'বিদ্যুৎ বিভ্রাট সনাক্ত হয়েছে!',
-        };
-        
-        await supabase.from('alerts').insert(alertData);
+        const fifteenMinAgoPwr = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+        const { data: recentPowerAlert } = await supabase
+          .from('alerts')
+          .select('id')
+          .eq('farm_id', farmId)
+          .eq('shed_id', shedId)
+          .eq('alert_type', 'power')
+          .eq('acknowledged', false)
+          .gte('created_at', fifteenMinAgoPwr)
+          .limit(1)
+          .maybeSingle();
+
+        if (!recentPowerAlert) {
+          const alertData: Record<string, any> = {
+            user_id: userId,
+            farm_id: farmId,
+            shed_id: shedId,
+            alert_type: 'power',
+            severity: 'danger',
+            message: shedName 
+              ? `Power failure detected in ${shedName}!`
+              : 'Power failure detected!',
+            message_bn: shedName 
+              ? `${shedName}-এ বিদ্যুৎ বিভ্রাট সনাক্ত হয়েছে!`
+              : 'বিদ্যুৎ বিভ্রাট সনাক্ত হয়েছে!',
+          };
+          
+          await supabase.from('alerts').insert(alertData);
+        }
       }
     }
 
@@ -355,28 +396,47 @@ export async function handleSensorData(
       }
     }
 
-    // Dedupe alerts by alert_type within 15 minutes so high-frequency telemetry never floods alerts/dispatcher.
+    // Dedupe alerts by alert_type within 15 minutes so high-frequency telemetry never floods
+    // alerts/dispatcher, but allow a higher `danger` alert to bypass an existing `warning`.
     if (alerts.length > 0) {
       const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
       const { data: recentAlerts } = await supabase
         .from('alerts')
-        .select('alert_type')
+        .select('alert_type, severity')
         .eq('farm_id', farmId)
         .eq('shed_id', shedId)
         .eq('acknowledged', false)
         .gte('created_at', fifteenMinAgo);
-      const recentTypes = new Set((recentAlerts || []).map((r: any) => r.alert_type));
-      const freshAlerts = alerts.filter((a) => !recentTypes.has(a.alert_type));
+      const recentDangerTypes = new Set(
+        (recentAlerts || []).filter((r: any) => r.severity === 'danger').map((r: any) => r.alert_type)
+      );
+      const recentAnyTypes = new Set((recentAlerts || []).map((r: any) => r.alert_type));
+      const freshAlerts = alerts.filter((a) =>
+        a.severity === 'danger' ? !recentDangerTypes.has(a.alert_type) : !recentAnyTypes.has(a.alert_type)
+      );
 
       if (freshAlerts.length > 0) {
-        await supabase.from('alerts').insert(freshAlerts);
+        const { data: insertedAlerts } = await supabase
+          .from('alerts')
+          .insert(freshAlerts)
+          .select('id, severity, message');
 
-        // Send push notifications for danger-level alerts
-        const dangerAlerts = freshAlerts.filter(a => a.severity === 'danger');
+        // Send push notifications for danger-level alerts after claiming durable delivery
+        // so alert-dispatcher never sends a second duplicate Web Push.
+        const dangerAlerts = (insertedAlerts || []).filter((a: any) => a.severity === 'danger');
         for (const alert of dangerAlerts) {
+          const deliveryKey = `v8:auto:${alert.id}:push`;
+          const { data: claimToken, error: claimErr } = await supabase.rpc('claim_v8_alert_delivery', {
+            p_alert_id: alert.id,
+            p_farm_id: farmId,
+            p_channel: 'push',
+            p_delivery_key: deliveryKey,
+            p_is_escalation: false,
+          });
+          if (claimErr || typeof claimToken !== 'string') continue;
           try {
             const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-            await fetch(`${supabaseUrl}/functions/v1/send-push-notification`, {
+            const res = await fetch(`${supabaseUrl}/functions/v1/send-push-notification`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -384,15 +444,35 @@ export async function handleSensorData(
               },
               body: JSON.stringify({
                 user_id: userId,
+                alert_id: alert.id,
                 title: `⚠️ Critical Alert - ${shedLabel}`,
                 body: alert.message,
                 severity: 'danger',
                 url: '/alerts',
               }),
+              signal: AbortSignal.timeout(10_000),
             });
-            console.log(`Push notification sent for alert: ${alert.message}`);
+            const pushBody = res.ok ? await res.json().catch(() => null) : null;
+            const delivered = res.ok && Number(pushBody?.sent ?? 0) > 0;
+            await supabase.rpc('complete_v8_alert_delivery', {
+              p_delivery_key: deliveryKey,
+              p_claim_token: claimToken,
+              p_status: delivered ? 'sent' : 'failed',
+              p_recipient: null,
+              p_provider_message_id: null,
+              p_error_message: delivered ? null : (res.ok ? 'no_push_delivered' : `push fn ${res.status}`),
+            });
+            console.log(`Push notification processed for alert: ${alert.message}`);
           } catch (pushError) {
             console.error('Failed to send push notification:', pushError);
+            await supabase.rpc('complete_v8_alert_delivery', {
+              p_delivery_key: deliveryKey,
+              p_claim_token: claimToken,
+              p_status: 'failed',
+              p_recipient: null,
+              p_provider_message_id: null,
+              p_error_message: pushError instanceof Error ? pushError.message : String(pushError),
+            });
           }
         }
       }

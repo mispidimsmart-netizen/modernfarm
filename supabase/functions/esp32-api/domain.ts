@@ -7,13 +7,13 @@
 
 /** Brooding temperature curve (°C) by broiler age in days. */
 const BROILER_TEMP_CURVE = [
-  { minDays: 1,  maxDays: 3,   minTemp: 33, maxTemp: 34 },
-  { minDays: 4,  maxDays: 7,   minTemp: 32, maxTemp: 32 },
-  { minDays: 8,  maxDays: 14,  minTemp: 30, maxTemp: 30 },
-  { minDays: 15, maxDays: 21,  minTemp: 28, maxTemp: 28 },
-  { minDays: 22, maxDays: 28,  minTemp: 26, maxTemp: 26 },
-  { minDays: 29, maxDays: 35,  minTemp: 24, maxTemp: 24 },
-  { minDays: 36, maxDays: 999, minTemp: 22, maxTemp: 23 },
+  { minDays: 0,  maxDays: 3,   minTemp: 33,   maxTemp: 34 },
+  { minDays: 4,  maxDays: 7,   minTemp: 31.5, maxTemp: 32.5 },
+  { minDays: 8,  maxDays: 14,  minTemp: 29.5, maxTemp: 30.5 },
+  { minDays: 15, maxDays: 21,  minTemp: 27.5, maxTemp: 28.5 },
+  { minDays: 22, maxDays: 28,  minTemp: 25.5, maxTemp: 26.5 },
+  { minDays: 29, maxDays: 35,  minTemp: 23.5, maxTemp: 24.5 },
+  { minDays: 36, maxDays: 999, minTemp: 22,   maxTemp: 23 },
 ] as const;
 
 /** Target temperature band for a broiler flock of the given age. */

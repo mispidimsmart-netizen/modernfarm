@@ -2,6 +2,7 @@ import { useState, useContext } from 'react';
 import { Activity, AlertTriangle, Bug, Cloud, Cpu, FileCode, RotateCcw, Settings2, Shield, Zap } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useUserPermissions } from '@/hooks/useUserPermissions';
+import { usePlatformRole } from '@/hooks/usePlatformRole';
 import { ShedContext, useSheds } from '@/hooks/useSheds';
 import { useAllDeviceHealth } from '@/hooks/useDeviceHealth';
 import { DeviceHealthCard } from '@/components/device/DeviceHealthCard';
@@ -40,7 +41,9 @@ import { WifiChangeCard } from '@/components/settings/device/WifiChangeCard';
 export function DeviceSystemTab() {
   const { language } = useAuth();
   const { data: permissions } = useUserPermissions();
+  const { data: platformRole } = usePlatformRole();
   const isAdmin = permissions?.role === 'admin';
+  const isSuperAdmin = !!platformRole?.isSuperAdmin;
   const { data: sheds } = useSheds();
   const selectedShedId = useContext(ShedContext)?.selectedShedId ?? null;
   const { data: deviceHealthList } = useAllDeviceHealth();
@@ -157,7 +160,7 @@ export function DeviceSystemTab() {
                 {language === 'bn' ? 'ডিভাইস সেটআপ উইজার্ড (v8/v10)' : 'Device Setup Wizard (v8/v10)'}
               </Button>
 
-              <ESP32CodeGenerator language={language} showFarmSelector={true} />
+              <ESP32CodeGenerator language={language} showFarmSelector={isSuperAdmin} />
 
               <Separator />
 
@@ -252,9 +255,18 @@ export function DeviceSystemTab() {
           language={language}
         >
           <div className="space-y-3">
-            {deviceHealthList.map((health) => (
-              <DeviceHealthCard key={health.id} device={health} deviceName={health.device_token_id} />
-            ))}
+            {deviceHealthList.map((health) => {
+              const tokenMatch = (device.deviceTokens as any[] | undefined)?.find(
+                (tok) => tok.id === health.device_token_id
+              );
+              return (
+                <DeviceHealthCard
+                  key={health.id}
+                  device={health}
+                  deviceName={tokenMatch?.device_name || health.device_token_id}
+                />
+              );
+            })}
           </div>
         </CollapsibleSection>
       )}

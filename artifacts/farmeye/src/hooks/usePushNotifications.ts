@@ -140,13 +140,26 @@ export function usePushNotifications() {
     
     setIsLoading(true);
     try {
+      let currentEndpoint: string | null = null;
+      if ('serviceWorker' in navigator && 'PushManager' in window) {
+        try {
+          const registration = await navigator.serviceWorker.ready;
+          const browserSubscription = await registration.pushManager.getSubscription();
+          currentEndpoint = browserSubscription?.endpoint ?? null;
+        } catch {
+          currentEndpoint = null;
+        }
+      }
       const success = await unsubscribeFromPushNotifications();
-      if (success) {
-        // Also remove all subscriptions for this user from database
+      if (success && currentEndpoint) {
+        // Delete only THIS browser's subscription so other devices keep receiving alerts
         await supabase
           .from('push_subscriptions')
           .delete()
-          .eq('user_id', user.id);
+          .eq('user_id', user.id)
+          .eq('endpoint', currentEndpoint);
+        setIsSubscribed(false);
+      } else if (success) {
         setIsSubscribed(false);
       }
       setIsLoading(false);

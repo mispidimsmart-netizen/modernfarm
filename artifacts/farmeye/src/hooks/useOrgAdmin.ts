@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import type { FarmRow, MemberRow, MyOrg, OrgRole } from '@/lib/orgAdmin';
 
@@ -15,11 +16,13 @@ export interface OrgInvitation {
 
 /** Queries + mutations for the org admin page, scoped to one organization. */
 export function useOrgAdmin(activeId: string | null) {
+  const { user } = useAuth();
   const qc = useQueryClient();
   const { toast } = useToast();
 
   const orgsQuery = useQuery({
-    queryKey: ['my_organizations'],
+    queryKey: ['my_organizations', user?.id],
+    enabled: !!user,
     queryFn: async (): Promise<MyOrg[]> => {
       const { data, error } = await supabase.rpc('get_my_organizations' as any);
       if (error) throw error;
@@ -28,8 +31,8 @@ export function useOrgAdmin(activeId: string | null) {
   });
 
   const membersQuery = useQuery({
-    queryKey: ['org_members', activeId],
-    enabled: !!activeId,
+    queryKey: ['org_members', user?.id, activeId],
+    enabled: !!user && !!activeId,
     queryFn: async (): Promise<MemberRow[]> => {
       const { data, error } = await supabase
         .from('organization_members')
@@ -48,8 +51,8 @@ export function useOrgAdmin(activeId: string | null) {
   });
 
   const farmsQuery = useQuery({
-    queryKey: ['org_farms', activeId],
-    enabled: !!activeId,
+    queryKey: ['org_farms', user?.id, activeId],
+    enabled: !!user && !!activeId,
     queryFn: async (): Promise<FarmRow[]> => {
       const { data, error } = await supabase
         .from('farms')
@@ -62,8 +65,8 @@ export function useOrgAdmin(activeId: string | null) {
   });
 
   const invitationsQuery = useQuery({
-    queryKey: ['org_invitations', activeId],
-    enabled: !!activeId,
+    queryKey: ['org_invitations', user?.id, activeId],
+    enabled: !!user && !!activeId,
     queryFn: async (): Promise<OrgInvitation[]> => {
       const { data, error } = await supabase.rpc('org_admin_list_invitations' as any, { _org_id: activeId });
       if (error) throw error;
@@ -82,7 +85,7 @@ export function useOrgAdmin(activeId: string | null) {
       if (error) throw error;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['org_members', activeId] });
+      qc.invalidateQueries({ queryKey: ['org_members', user?.id, activeId] });
       toast({ title: 'সদস্য সরানো হয়েছে' });
     },
     onError: fail,
@@ -96,7 +99,7 @@ export function useOrgAdmin(activeId: string | null) {
       if (error) throw error;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['org_members', activeId] });
+      qc.invalidateQueries({ queryKey: ['org_members', user?.id, activeId] });
       toast({ title: 'রোল আপডেট হয়েছে' });
     },
     onError: fail,
@@ -108,16 +111,16 @@ export function useOrgAdmin(activeId: string | null) {
       if (error) throw error;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['org_invitations', activeId] });
+      qc.invalidateQueries({ queryKey: ['org_invitations', user?.id, activeId] });
       toast({ title: 'আমন্ত্রণ বাতিল হয়েছে' });
     },
     onError: fail,
   });
 
   const invalidateAfterMemberAdd = () => {
-    qc.invalidateQueries({ queryKey: ['org_members', activeId] });
-    qc.invalidateQueries({ queryKey: ['org_invitations', activeId] });
-    qc.invalidateQueries({ queryKey: ['my_organizations'] });
+    qc.invalidateQueries({ queryKey: ['org_members', user?.id, activeId] });
+    qc.invalidateQueries({ queryKey: ['org_invitations', user?.id, activeId] });
+    qc.invalidateQueries({ queryKey: ['my_organizations', user?.id] });
   };
 
   return {

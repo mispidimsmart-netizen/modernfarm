@@ -218,7 +218,8 @@ describe('v8.9.3 firmware — mode leaks, dual-NAN floor, forensic TLS, physical
     const readTempBody = fnBody(ino, 'float readTempFiltered() {');
     expect(readTempBody).toContain('worstCaseTempFresh = false;\n  return NAN;');
     expect(tickBody).toContain('bool floorT2Ok = dht2Available && worstCaseTempFresh;');
-    expect(inoLf).toContain('safetyEngineEnabled ? dht2Available : (dht2Available && worstCaseTempFresh)');
+    expect(inoLf).toContain('bool arbiterAltOk = dht2Available && worstCaseTempFresh;');
+    expect(inoLf).toContain('bool postArbiterAltOk = dht2Available && worstCaseTempFresh;');
   });
 
   it('syncs physical button (GPIO 32) mode toggles to the cloud and protects against premature overwrite', () => {
@@ -235,7 +236,7 @@ describe('v8.9.3 firmware — mode leaks, dual-NAN floor, forensic TLS, physical
 
   it('routes recordForensicEntry through shared bounded cloudHttpBegin', () => {
     const body = fnBody(ino, 'void recordForensicEntry(String eventType, String eventDetail) {');
-    expect(body).toContain('cloudHttpBegin(url, 3000);');
+    expect(body).toContain('if (!cloudHttpBegin(url, 3000)) return;');
     expect(body).not.toMatch(/^\s*HTTPClient http;/m);
   });
 
@@ -276,5 +277,39 @@ describe('v8.9.3 firmware — mode leaks, dual-NAN floor, forensic TLS, physical
     expect(inoLf).toContain('WiFiClientSecure otaTls;');
     expect(inoLf).toContain('safetyHardFloorNext(');
     expect(hdr).toContain('6.0f');
+  });
+});
+
+describe('v8.9.3 zero-defect hardening contracts', () => {
+  const inoLf = ino.replace(/\r\n/g, '\n');
+
+  it('enforces 20s WDT, forceAlarmOn, HEATER_COOLDOWN_SEC in arbiterTick, and broiler gating', () => {
+    expect(hdr).toContain('#define WDT_TIMEOUT_SEC              20');
+    expect(hdr).toContain('bool forceAlarmOn;');
+    expect(hdr).toContain('void setBroilerMode(bool isBroiler)');
+    const setFullSafetyBody = fnBody(hdr, 'void setFullSafetyEnabled(bool enabled) {');
+    expect(setFullSafetyBody).toContain(
+      'lastResult = {false, false, false, false, false, false, false, false, "NORMAL"};',
+    );
+    const arbiterBody = fnBody(hdr, 'SafetyArbiterResult arbiterTick(');
+    expect(arbiterBody).toContain('HEATER_COOLDOWN_SEC * 1000UL');
+    expect(arbiterBody).toContain('result.forceAlarmOn = true;');
+  });
+
+  it('wires independent rolling sensor indices, 64-bit settingsVersion, and placeholder/OTA/broiler guards', () => {
+    expect(inoLf).toContain('int tempRollingIdx = 0, tempRollingCount = 0;');
+    expect(inoLf).toContain('int humRollingIdx = 0, humRollingCount = 0;');
+    expect(inoLf).toContain('int64_t cachedSettingsVersion = 0;');
+    expect(inoLf).toContain('safetyEngine.setBroilerMode(isBroiler());');
+    expect(inoLf).toContain('safetyEngine.otaSafetyCheck(otaCachedHot, otaCachedOk, otaCachedCold)');
+    expect(hdr).toContain('float coldTemp = NAN');
+    const bootValBody = fnBody(ino, 'void validateBootPartition() {');
+    expect(bootValBody).toContain('activeDeviceToken != "YOUR_DEVICE_TOKEN"');
+  });
+
+  it('handles ota_check commands and avoids (float)NAN JSON serialization', () => {
+    const checkBody = fnBody(ino, 'void checkCommands() {');
+    expect(checkBody).toContain('type == "ota_check"');
+    expect(inoLf).not.toContain('(float)NAN');
   });
 });

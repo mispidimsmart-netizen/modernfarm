@@ -5,6 +5,8 @@ import { Progress } from '@/components/ui/progress';
 import { useAuth } from '@/context/AuthContext';
 import { useAllDeviceHealth, formatUptime, DeviceHealth } from '@/hooks/useDeviceHealth';
 import { useSelectedShed } from '@/hooks/useSheds';
+import { useAutomationMode } from '@/hooks/useAutomationMode';
+import { isDeviceOnline } from '@/lib/deviceFreshness';
 import { formatDistanceToNow } from 'date-fns';
 import { bn, enUS } from 'date-fns/locale';
 
@@ -31,10 +33,13 @@ export function FailsafeStatusCard() {
   const { language } = useAuth();
   const { data: healthData, isLoading } = useAllDeviceHealth();
   const { selectedShedId } = useSelectedShed();
+  const { data: automationMode } = useAutomationMode();
+  const isManualMode = automationMode === 'MANUAL';
 
   const t = {
     title: { bn: 'ফেইলসেফ সিস্টেম', en: 'Fail-Safe System' },
     cloudMode: { bn: 'ক্লাউড মোড', en: 'Cloud Mode' },
+    manualMode: { bn: 'ম্যানুয়াল মোড', en: 'Manual Mode' },
     failsafeMode: { bn: 'ফেইলসেফ মোড', en: 'Failsafe Mode' },
     offline: { bn: 'অফলাইন', en: 'Offline' },
     lastSync: { bn: 'শেষ সিংক', en: 'Last Sync' },
@@ -44,6 +49,8 @@ export function FailsafeStatusCard() {
     active: { bn: 'সক্রিয়', en: 'Active' },
     noDevice: { bn: 'এই শেডে কোনো ডিভাইস নেই', en: 'No device in this shed' },
     cloudConnected: { bn: 'ক্লাউড সংযুক্ত', en: 'Cloud Connected' },
+    manualControlActive: { bn: 'ম্যানুয়াল মোড সক্রিয় — সরাসরি কন্ট্রোল (অটো রিলে বন্ধ)', en: 'Manual Mode active — Direct control (auto relays off)' },
+    deviceOfflineDesc: { bn: 'ডিভাইস বর্তমানে অফলাইন', en: 'Device is currently offline' },
     runningLocal: { bn: 'লোকাল অটোমেশন চলছে', en: 'Running Local Automation' },
     description: { 
       bn: 'ইন্টারনেট না থাকলেও এই শেডের ESP32 স্বয়ংক্রিয়ভাবে লোকাল রুলস ফলো করে', 
@@ -93,20 +100,22 @@ export function FailsafeStatusCard() {
     );
   }
 
-  const isFailsafe = device.failsafe_mode;
-  const isOnline = device.is_online;
+  const isFailsafe = !isManualMode && device.failsafe_mode;
+  const isOnline = isDeviceOnline(device);
 
-  const lastSyncTime = device.last_cloud_sync_at 
-    ? formatDistanceToNow(new Date(device.last_cloud_sync_at), { 
+  const lastSyncTs = device.last_cloud_sync_at ? new Date(device.last_cloud_sync_at).getTime() : NaN;
+  const lastSyncTime = Number.isFinite(lastSyncTs)
+    ? formatDistanceToNow(new Date(lastSyncTs), {
         locale: language === 'bn' ? bn : enUS,
-        addSuffix: true 
+        addSuffix: true,
       })
     : null;
 
-  const failsafeDuration = device.failsafe_activated_at 
-    ? formatDistanceToNow(new Date(device.failsafe_activated_at), { 
+  const failsafeTs = device.failsafe_activated_at ? new Date(device.failsafe_activated_at).getTime() : NaN;
+  const failsafeDuration = Number.isFinite(failsafeTs)
+    ? formatDistanceToNow(new Date(failsafeTs), {
         locale: language === 'bn' ? bn : enUS,
-        addSuffix: false 
+        addSuffix: false,
       })
     : null;
 
@@ -133,12 +142,20 @@ export function FailsafeStatusCard() {
             className={
               isFailsafe 
                 ? 'border-orange-500 bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300 animate-pulse'
-                : isOnline
-                  ? 'border-green-500 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300'
-                  : 'text-muted-foreground'
+                : !isOnline
+                  ? 'text-muted-foreground'
+                  : isManualMode
+                    ? 'border-amber-500 bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                    : 'border-green-500 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300'
             }
           >
-            {isFailsafe ? t.failsafeMode[language] : isOnline ? t.cloudMode[language] : t.offline[language]}
+            {isFailsafe
+              ? t.failsafeMode[language]
+              : !isOnline
+                ? t.offline[language]
+                : isManualMode
+                  ? t.manualMode[language]
+                  : t.cloudMode[language]}
           </Badge>
         </CardTitle>
       </CardHeader>
@@ -147,7 +164,11 @@ export function FailsafeStatusCard() {
         <div className={`text-sm p-3 rounded-lg ${
           isFailsafe 
             ? 'bg-orange-50 text-orange-800 dark:bg-orange-900/20 dark:text-orange-200'
-            : 'bg-green-50 text-green-800 dark:bg-green-900/20 dark:text-green-200'
+            : !isOnline
+              ? 'bg-muted/60 text-muted-foreground'
+              : isManualMode
+                ? 'bg-amber-50 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200'
+                : 'bg-green-50 text-green-800 dark:bg-green-900/20 dark:text-green-200'
         }`}>
           {isFailsafe ? (
             <div className="flex items-start gap-2">
@@ -156,6 +177,16 @@ export function FailsafeStatusCard() {
                 <p className="font-medium">{t.runningLocal[language]}</p>
                 <p className="text-xs opacity-80 mt-1">{t.description[language]}</p>
               </div>
+            </div>
+          ) : !isOnline ? (
+            <div className="flex items-center gap-2">
+              <WifiOff className="h-4 w-4" />
+              <span>{t.deviceOfflineDesc[language]}</span>
+            </div>
+          ) : isManualMode ? (
+            <div className="flex items-center gap-2">
+              <Wifi className="h-4 w-4" />
+              <span>{t.manualControlActive[language]}</span>
             </div>
           ) : (
             <div className="flex items-center gap-2">

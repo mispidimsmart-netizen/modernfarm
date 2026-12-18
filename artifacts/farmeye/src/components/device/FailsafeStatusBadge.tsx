@@ -1,6 +1,7 @@
 import { Shield, ShieldAlert, Wifi, WifiOff, Clock } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useAllDeviceHealth, formatUptime } from '@/hooks/useDeviceHealth';
+import { isDeviceOnline } from '@/lib/deviceFreshness';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatDistanceToNow } from 'date-fns';
@@ -25,7 +26,7 @@ export function FailsafeStatusBadge() {
   if (!healthData || healthData.length === 0) {
     return (
       <Tooltip>
-        <TooltipTrigger>
+        <TooltipTrigger asChild>
           <Badge variant="outline" className="gap-1 text-muted-foreground">
             <WifiOff className="h-3 w-3" />
             {t.offline[language]}
@@ -38,19 +39,22 @@ export function FailsafeStatusBadge() {
 
   // Check if any device is in failsafe mode
   const failsafeDevice = healthData.find((d) => d.failsafe_mode === true);
-  const onlineDevice = healthData.find((d) => d.is_online === true && !d.failsafe_mode);
+  const onlineDevice = healthData.find((d) => isDeviceOnline(d) && !d.failsafe_mode);
 
   if (failsafeDevice) {
-    const failsafeDuration = failsafeDevice.failsafe_activated_at 
-      ? formatDistanceToNow(new Date(failsafeDevice.failsafe_activated_at), { 
+    const failsafeTs = failsafeDevice.failsafe_activated_at
+      ? new Date(failsafeDevice.failsafe_activated_at).getTime()
+      : NaN;
+    const failsafeDuration = Number.isFinite(failsafeTs)
+      ? formatDistanceToNow(new Date(failsafeTs), {
           locale: language === 'bn' ? bn : enUS,
-          addSuffix: false 
+          addSuffix: false,
         })
       : null;
 
     return (
       <Tooltip>
-        <TooltipTrigger>
+        <TooltipTrigger asChild>
           <Badge 
             variant="outline" 
             className="gap-1 border-orange-500 bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300 animate-pulse"
@@ -76,16 +80,19 @@ export function FailsafeStatusBadge() {
   }
 
   if (onlineDevice) {
-    const lastSync = onlineDevice.last_cloud_sync_at 
-      ? formatDistanceToNow(new Date(onlineDevice.last_cloud_sync_at), { 
+    const lastSyncTs = onlineDevice.last_cloud_sync_at
+      ? new Date(onlineDevice.last_cloud_sync_at).getTime()
+      : NaN;
+    const lastSync = Number.isFinite(lastSyncTs)
+      ? formatDistanceToNow(new Date(lastSyncTs), {
           locale: language === 'bn' ? bn : enUS,
-          addSuffix: true 
+          addSuffix: true,
         })
       : null;
 
     return (
       <Tooltip>
-        <TooltipTrigger>
+        <TooltipTrigger asChild>
           <Badge 
             variant="outline" 
             className="gap-1 border-green-500 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300"
@@ -112,7 +119,7 @@ export function FailsafeStatusBadge() {
 
   return (
     <Tooltip>
-      <TooltipTrigger>
+      <TooltipTrigger asChild>
         <Badge variant="outline" className="gap-1 text-muted-foreground">
           <WifiOff className="h-3 w-3" />
           {t.offline[language]}

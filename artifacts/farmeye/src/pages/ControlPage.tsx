@@ -108,7 +108,7 @@ export function ControlPage() {
         {!c.isManualMode && <AutomationDecisionLog />}
 
         {/* ===== 6. SAFETY FOOTER ===== */}
-        <ControlSafetyFooter language={c.language} />
+        <ControlSafetyFooter language={c.language} isManualMode={c.isManualMode} />
       </main>
 
       {/* Timer Dialog (only used in AUTO mode) */}

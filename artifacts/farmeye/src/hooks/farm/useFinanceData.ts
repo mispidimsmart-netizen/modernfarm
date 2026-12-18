@@ -14,7 +14,7 @@ export function useExpenses(days: number = 30) {
   return useQuery({
     queryKey: ['expenses', user?.id, selectedFarmId, days],
     queryFn: () => financeApi.listExpenses(days, selectedFarmId),
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 
@@ -83,7 +83,7 @@ export function useIncome(days: number = 30) {
   return useQuery({
     queryKey: ['income', user?.id, selectedFarmId, days],
     queryFn: () => financeApi.listIncome(days, selectedFarmId),
-    enabled: !!user,
+    enabled: !!user && !!selectedFarmId,
   });
 }
 

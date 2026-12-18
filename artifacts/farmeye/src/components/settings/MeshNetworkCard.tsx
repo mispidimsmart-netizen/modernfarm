@@ -36,18 +36,30 @@ export function MeshNetworkCard() {
   const [activeCode, setActiveCode] = useState<{ code: string; expires_at: string; device_id: string } | null>(null);
 
   const load = async () => {
-    if (!farmId) return;
-    const [{ data: d }, { data: p }] = await Promise.all([
+    if (!farmId) {
+      setDevices([]);
+      setPeers([]);
+      setActiveCode(null);
+      return;
+    }
+    const [{ data: d, error: dErr }, { data: p, error: pErr }] = await Promise.all([
       supabase.from('device_tokens').select('id, device_name, mesh_role, mesh_group_id').eq('farm_id', farmId),
       supabase.from('device_mesh_peers').select('*').eq('farm_id', farmId),
     ]);
+    if (dErr || pErr) {
+      toast.error((dErr || pErr)?.message || (language === 'bn' ? 'লোড করতে ব্যর্থ' : 'Failed to load'));
+    }
     setDevices((d ?? []) as DeviceToken[]);
     setPeers((p ?? []) as MeshPeer[]);
   };
 
-  useEffect(() => { load(); }, [farmId]);
+  useEffect(() => {
+    setActiveCode(null);
+    load();
+  }, [farmId]);
 
   const generatePairing = async (deviceId: string) => {
+    if (!farmId) return;
     setLoading(true);
     try {
       const { data, error } = await supabase.rpc('generate_mesh_pairing_code', {
@@ -65,7 +77,12 @@ export function MeshNetworkCard() {
   };
 
   const removePeer = async (peerId: string) => {
-    const { error } = await supabase.from('device_mesh_peers').delete().eq('id', peerId);
+    if (!farmId) return;
+    const { error } = await supabase
+      .from('device_mesh_peers')
+      .delete()
+      .eq('id', peerId)
+      .eq('farm_id', farmId);
     if (error) return toast.error(error.message);
     toast.success(language === 'bn' ? 'মুছে ফেলা হয়েছে' : 'Removed');
     load();

@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, ShieldAlert, ShieldCheck, ChevronDown, ChevronUp, Check, X } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useEmergencyProtection, EmergencyPriority } from '@/hooks/useEmergencyProtection';
+import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -50,6 +51,7 @@ const PRIORITY_CONFIG: Record<EmergencyPriority, {
 
 export function EmergencyProtectionBanner() {
   const { language } = useAuth();
+  const { canChangeHardware } = usePermissions();
   const { activeEvents, highestPriority, acknowledgeEvent, resolveEvent, isEmergency } = useEmergencyProtection();
   const [expanded, setExpanded] = useState(false);
   const [dismissedSig, setDismissedSig] = useState<string | null>(null);
@@ -209,32 +211,34 @@ export function EmergencyProtectionBanner() {
                           ))}
                         </div>
                       </div>
-                      <div className="flex gap-1 shrink-0">
-                        {event.status === 'active' && (
+                      {canChangeHardware && (
+                        <div className="flex gap-1 shrink-0">
+                          {event.status === 'active' && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                acknowledgeEvent(event.id);
+                              }}
+                              className="h-7 w-7 p-0 text-white/70 hover:bg-white/20 hover:text-white"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
                             onClick={(e) => {
                               e.stopPropagation();
-                              acknowledgeEvent(event.id);
+                              resolveEvent(event.id);
                             }}
                             className="h-7 w-7 p-0 text-white/70 hover:bg-white/20 hover:text-white"
                           >
-                            <Check className="h-3.5 w-3.5" />
+                            <X className="h-3.5 w-3.5" />
                           </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            resolveEvent(event.id);
-                          }}
-                          className="h-7 w-7 p-0 text-white/70 hover:bg-white/20 hover:text-white"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
+                        </div>
+                      )}
                     </div>
                     <p className="text-[9px] text-white/40 mt-1">
                       {new Date(event.created_at).toLocaleTimeString(language === 'bn' ? 'bn-BD' : 'en-US')}

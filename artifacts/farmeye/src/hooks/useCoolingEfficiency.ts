@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { supabase } from '@/integrations/supabase/client';
 import { useSelectedShed } from '@/hooks/useSheds';
 
@@ -42,6 +43,7 @@ export function useCoolingEfficiency({
   enabled = true,
 }: UseCoolingEfficiencyProps): CoolingEfficiencyResult {
   const { user, language } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { selectedShedId } = useSelectedShed();
   
   const [result, setResult] = useState<CoolingEfficiencyResult>({
@@ -65,13 +67,14 @@ export function useCoolingEfficiency({
     startTemp: number,
     currentTemp: number
   ) => {
-    if (!user || alertSentRef.current) return;
+    if (!user || !selectedFarmId || alertSentRef.current) return;
     
     alertSentRef.current = true;
 
     try {
       const alertData = {
         user_id: user.id,
+        farm_id: selectedFarmId,
         alert_type: 'water' as const,
         severity: 'info' as const,
         message: `Cooling inefficiency: Fogger active ${minutes} min but temp stable (${startTemp.toFixed(1)}→${currentTemp.toFixed(1)}°C). Check water supply, filter, or nozzles.`,
@@ -84,7 +87,7 @@ export function useCoolingEfficiency({
     } catch (error) {
       console.error('[Cooling Efficiency] Failed to create alert:', error);
     }
-  }, [user, selectedShedId]);
+  }, [user, selectedFarmId, selectedShedId]);
 
   // Monitor cooling efficiency
   useEffect(() => {

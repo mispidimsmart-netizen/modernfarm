@@ -6,6 +6,7 @@ import { SafetyEngineStatusCard } from './SafetyEngineStatusCard';
 const settingsMock = vi.fn();
 const healthMock = vi.fn();
 const farmCtxMock = vi.fn();
+const autoModeMock = vi.fn();
 
 vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ language: 'bn' }),
@@ -15,6 +16,9 @@ vi.mock('@/hooks/useFarmData', () => ({
 }));
 vi.mock('@/hooks/useDeviceHealth', () => ({
   useAllDeviceHealth: () => healthMock(),
+}));
+vi.mock('@/hooks/useAutomationMode', () => ({
+  useAutomationMode: () => autoModeMock(),
 }));
 vi.mock('@/context/FarmContext', () => ({
   useFarmContext: () => farmCtxMock(),
@@ -48,9 +52,11 @@ function setup({
   enabled,
   fwVersion = '8.1.1',
   online = true,
-}: { enabled: boolean; fwVersion?: string | null; online?: boolean }) {
+  mode = 'AUTO',
+}: { enabled: boolean; fwVersion?: string | null; online?: boolean; mode?: 'AUTO' | 'MANUAL' }) {
   farmCtxMock.mockReturnValue({ selectedFarmId: FARM_ID });
   settingsMock.mockReturnValue({ data: { safety_engine_enabled: enabled } });
+  autoModeMock.mockReturnValue({ data: mode });
   healthMock.mockReturnValue({
     data: [
       {
@@ -67,6 +73,8 @@ beforeEach(() => {
   settingsMock.mockReset();
   healthMock.mockReset();
   farmCtxMock.mockReset();
+  autoModeMock.mockReset();
+  autoModeMock.mockReturnValue({ data: 'AUTO' });
 });
 
 describe('SafetyEngineStatusCard — Home page status display', () => {
@@ -118,5 +126,11 @@ describe('SafetyEngineStatusCard — Home page status display', () => {
     healthMock.mockReturnValue({ data: [] });
     render(<SafetyEngineStatusCard />);
     expect(screen.getByText('চালু')).toBeInTheDocument();
+  });
+
+  it('MANUAL মোডে honest siren-only বার্তা দেখায়', () => {
+    setup({ enabled: true, mode: 'MANUAL' });
+    render(<SafetyEngineStatusCard />);
+    expect(screen.getByText(/ম্যানুয়াল মোড — শুধু সাইরেন সতর্কতা সক্রিয়/)).toBeInTheDocument();
   });
 });

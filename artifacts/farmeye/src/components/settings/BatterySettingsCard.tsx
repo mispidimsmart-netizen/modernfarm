@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Battery, Zap, Save } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useFarmContext } from '@/context/FarmContext';
 import { useAllDeviceHealth, useDeviceTokens } from '@/hooks/useDeviceHealth';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -19,6 +20,7 @@ interface DevicePowerSettings {
 
 export function BatterySettingsCard() {
   const { language, user } = useAuth();
+  const { selectedFarmId } = useFarmContext();
   const { data: deviceHealth } = useAllDeviceHealth();
   const { data: deviceTokens } = useDeviceTokens();
   const { toast } = useToast();
@@ -45,17 +47,20 @@ export function BatterySettingsCard() {
   // Update device power settings
   const updateSettings = useMutation({
     mutationFn: async (settings: DevicePowerSettings) => {
+      if (!selectedFarmId) throw new Error('No farm selected');
       const { error } = await supabase
         .from('device_health')
         .update({
           battery_capacity_wh: settings.battery_capacity_wh,
           power_consumption_w: settings.power_consumption_w,
         })
-        .eq('id', settings.id);
+        .eq('id', settings.id)
+        .eq('farm_id', selectedFarmId);
       if (error) throw error;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['device_health'] });
+      queryClient.invalidateQueries({ queryKey: ['all_device_health'] });
       queryClient.invalidateQueries({ queryKey: ['battery-backup-estimate'] });
       toast({
         title: language === 'bn' ? 'সেটিংস সংরক্ষিত' : 'Settings Saved',

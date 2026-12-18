@@ -6,11 +6,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 // Quiet hours are farmer wall-clock times: compare in Asia/Dhaka, not the
 // edge runtime's UTC clock.
 import { isInQuietHours } from "../_shared/farm-time.ts";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+import { buildCorsHeaders } from "../_shared/cors.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -118,6 +114,7 @@ async function sendTwilio(
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: params,
+      signal: AbortSignal.timeout(10_000),
     });
     const data = await r.json();
     if (!r.ok) return { ok: false, error: `[${r.status}] ${JSON.stringify(data)}` };
@@ -145,8 +142,13 @@ async function sendPush(
         user_id, title, body, alert_id,
         severity: severity === "critical" ? "danger" : severity,
       }),
+      signal: AbortSignal.timeout(10_000),
     });
     if (!r.ok) return { ok: false, error: `push fn ${r.status}` };
+    const j = await r.json().catch(() => null);
+    if (Number(j?.sent ?? 0) <= 0) {
+      return { ok: false, error: "no_push_delivered" };
+    }
     return { ok: true };
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) };
@@ -154,6 +156,7 @@ async function sendPush(
 }
 
 Deno.serve(async (req) => {
+  const corsHeaders = buildCorsHeaders(req.headers.get("origin"));
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   const startedAt = Date.now();
 
@@ -262,11 +265,13 @@ Deno.serve(async (req) => {
     // 2. Discover farms with recent unacknowledged alerts (including ruleless
     // sensor/HSI/power alerts) and evaluate each farm fairly without FIFO starvation.
     const recentCutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const escCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const { data: recentAlertFarms } = await supa
       .from("alerts")
       .select("farm_id")
       .eq("acknowledged", false)
       .gte("created_at", recentCutoff)
+      .order("created_at", { ascending: false })
       .limit(200);
     const farmIds = Array.from(
       new Set([
@@ -285,7 +290,24 @@ Deno.serve(async (req) => {
         .limit(25);
       return data ?? [];
     }));
-    pending = perFarm.flat().sort((a, b) =>
+    const { data: escPending } = await supa
+      .from("alerts")
+      .select("id, farm_id, user_id, severity, message_bn, message, rule_id, alert_type, created_at, acknowledged")
+      .eq("acknowledged", false)
+      .eq("severity", "danger")
+      .is("escalated_at", null)
+      .gte("created_at", escCutoff)
+      .order("created_at", { ascending: false })
+      .limit(50);
+    const seenIds = new Set<string>();
+    const combined: any[] = [];
+    for (const row of [...perFarm.flat(), ...(escPending ?? [])]) {
+      if (row?.id && !seenIds.has(row.id)) {
+        seenIds.add(row.id);
+        combined.push(row);
+      }
+    }
+    pending = combined.sort((a, b) =>
       String(b.created_at).localeCompare(String(a.created_at))
     );
   }
@@ -468,6 +490,9 @@ Deno.serve(async (req) => {
             r.sid ?? null,
             r.error ?? null,
           );
+          if (r.ok) {
+            await supa.from("alerts").update({ escalated_at: new Date().toISOString() }).eq("id", a.id);
+          }
         }
       }
     }

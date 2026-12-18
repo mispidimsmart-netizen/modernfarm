@@ -96,7 +96,7 @@ export function ESP32CodeGenerator({ language = 'bn', showFarmSelector = false }
   // Strict signing is ON — firmware without an injected DEVICE_SECRET will be
   // rejected by the cloud (401) on first contact. Block the download instead of
   // letting the user flash an unsigned build.
-  const secretMissing = firmwareMode === 'hardcoded' && autoLoaded && !deviceSecret;
+  const secretMissing = firmwareMode === 'hardcoded' && !deviceSecret;
 
   /** Shared pre-flight checks for both the confirm dialog and the actual download. */
   const preflight = () => {

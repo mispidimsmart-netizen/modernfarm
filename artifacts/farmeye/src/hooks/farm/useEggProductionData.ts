@@ -21,7 +21,7 @@ export function useEggProduction(days: number = 30) {
       const layerShedIds = new Set((sheds ?? []).filter((s) => s.farm_type === 'layer').map((s) => s.id));
       return isLayer ? rows.filter((row) => !row.shed_id || layerShedIds.has(row.shed_id)) : [];
     },
-    enabled: !!user && (!isLayer || !!sheds),
+    enabled: !!user && !!selectedFarmId && (!isLayer || !!sheds),
   });
 }
 

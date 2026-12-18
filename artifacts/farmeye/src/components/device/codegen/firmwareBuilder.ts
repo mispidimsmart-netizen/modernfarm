@@ -29,7 +29,11 @@ export interface BuildOptions {
  * `"` would otherwise end the literal early and break the Arduino build.
  */
 export function escapeCppString(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
 }
 
 /**
@@ -40,30 +44,35 @@ export function escapeCppString(value: string): string {
 export function injectDeviceSecret(template: string, secret?: string): string {
   const value = (secret || '').trim();
   if (!value) return template;
+  const escaped = escapeCppString(value);
   return template.replace(
     /const\s+char\*\s+DEVICE_SECRET\s*=\s*"[^"]*"\s*;/,
-    `const char* DEVICE_SECRET  = "${value}";  // Auto-provisioned (HMAC request signing)`,
+    () => `const char* DEVICE_SECRET  = "${escaped}";  // Auto-provisioned (HMAC request signing)`,
   );
 }
 
 /** v10 BETA: simpler config block, hardcoded mode only. */
 export function buildV10Firmware(template: string, o: BuildOptions): string {
   let code = injectDeviceSecret(template, o.deviceSecret);
+  const ssid = escapeCppString(o.ssid.trim());
+  const password = escapeCppString(o.password);
+  const deviceToken = escapeCppString(o.deviceToken.trim());
+  const shedId = escapeCppString(o.shedId.trim());
   code = code.replace(
     /const\s+char\*\s+WIFI_SSID\s*=\s*"[^"]*"\s*;/,
-    `const char* WIFI_SSID      = "${o.ssid.trim()}";`,
+    () => `const char* WIFI_SSID      = "${ssid}";`,
   );
   code = code.replace(
     /const\s+char\*\s+WIFI_PASS\s*=\s*"[^"]*"\s*;/,
-    `const char* WIFI_PASS      = "${o.password}";`,
+    () => `const char* WIFI_PASS      = "${password}";`,
   );
   code = code.replace(
     /const\s+char\*\s+DEVICE_TOKEN\s*=\s*"[^"]*"\s*;/,
-    `const char* DEVICE_TOKEN   = "${o.deviceToken.trim()}";`,
+    () => `const char* DEVICE_TOKEN   = "${deviceToken}";`,
   );
   code = code.replace(
     /const\s+char\*\s+SHED_ID\s*=\s*"[^"]*"\s*;/,
-    `const char* SHED_ID        = "${o.shedId.trim()}";`,
+    () => `const char* SHED_ID        = "${shedId}";`,
   );
 
   const header = `/*
@@ -86,7 +95,9 @@ export function buildV10Firmware(template: string, o: BuildOptions): string {
 
 /** v8 STABLE: hardcoded or OTA (NVS) mode. */
 export function buildV8Firmware(template: string, o: BuildOptions): string {
-  let code = injectDeviceSecret(template, o.deviceSecret);
+  let code = o.firmwareMode === 'hardcoded'
+    ? injectDeviceSecret(template, o.deviceSecret)
+    : template;
 
 
   if (o.firmwareMode === 'hardcoded') {
@@ -117,7 +128,7 @@ export function buildV8Firmware(template: string, o: BuildOptions): string {
     // USE_HARDCODED_TOKEN stays true (template default)
   } else {
     code = code.replace(
-      '#define USE_HARDCODED_TOKEN true',
+      /#define\s+USE_HARDCODED_TOKEN\s+true/,
       '#define USE_HARDCODED_TOKEN false  // OTA Mode: Reads credentials from NVS',
     );
   }
@@ -184,9 +195,9 @@ export function buildV8Header(o: BuildOptions): string {
  * ╠═══════════════════════════════════════════════════════════════════════╣
  * ║  Mode: ${modeLabel.padEnd(57)}║
  * ║  Farm Type: ${(o.farmType === 'layer' ? 'LAYER (Egg)' : 'BROILER (Meat)').padEnd(54)}║${o.firmwareMode === 'hardcoded' ? `
- * ║  WiFi SSID: ${o.ssid.trim().padEnd(54)}║
- * ║  Device Token: ${o.deviceToken.trim().substring(0, 50).padEnd(50)}...║
- * ║  Shed: ${(o.shedName || 'Default Shed').padEnd(58)}║` : `
+ * ║  WiFi SSID: ${o.ssid.trim().replace(/\*\//g, '* /').replace(/[\r\n]+/g, ' ').padEnd(54)}║
+ * ║  Device Token: ${o.deviceToken.trim().replace(/\*\//g, '* /').replace(/[\r\n]+/g, ' ').substring(0, 50).padEnd(50)}...║
+ * ║  Shed: ${(o.shedName || 'Default Shed').replace(/\*\//g, '* /').replace(/[\r\n]+/g, ' ').padEnd(58)}║` : `
  * ║  📦 Credentials will be loaded from NVS storage                       ║
  * ║  ⚠️ Device must be first provisioned with hardcoded firmware          ║`}
  * ║  Safety: ${safetyLabel.padEnd(55)}║

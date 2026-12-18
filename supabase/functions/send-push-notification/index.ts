@@ -1,22 +1,29 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { buildCorsHeaders } from "../_shared/cors.ts";
 
-const ALLOWED_ORIGINS = new Set<string>([
-  'https://farmeye.lovable.app',
-  'https://farmeye.pro.bd',
-  'https://modernfarm.pro.bd',
-]);
-const ALLOWED_ORIGIN_SUFFIXES = ['.lovable.app', '.lovable.dev'];
-function buildCorsHeaders(origin: string | null): Record<string, string> {
-  const allow =
-    origin && (ALLOWED_ORIGINS.has(origin) ||
-      ALLOWED_ORIGIN_SUFFIXES.some((s) => origin.endsWith(s)))
-      ? origin
-      : 'null';
-  return {
-    'Access-Control-Allow-Origin': allow,
-    'Vary': 'Origin',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version',
-  };
+const ALLOWED_PUSH_HOST_SUFFIXES = [
+  '.googleapis.com',
+  '.push.services.mozilla.com',
+  '.notify.windows.com',
+  '.push.apple.com',
+  '.webpush.apple.com',
+];
+
+function isAllowedPushEndpoint(endpoint: string): boolean {
+  try {
+    const u = new URL(endpoint);
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
+      return false;
+    }
+    return (
+      host === 'fcm.googleapis.com' ||
+      ALLOWED_PUSH_HOST_SUFFIXES.some((s) => host.endsWith(s))
+    );
+  } catch {
+    return false;
+  }
 }
 
 interface PushPayload {
@@ -278,6 +285,10 @@ async function sendPush(
   vapidPrivateKey: string
 ): Promise<{ success: boolean; statusCode?: number; error?: string }> {
   try {
+    if (!isAllowedPushEndpoint(subscription.endpoint)) {
+      console.warn('Blocked disallowed push endpoint host');
+      return { success: false, statusCode: 400, error: 'Disallowed push endpoint host' };
+    }
     const { authorization } = await generateVapidAuth(
       subscription.endpoint,
       vapidPublicKey,
@@ -302,6 +313,7 @@ async function sendPush(
         'Authorization': authorization,
       },
       body: toArrayBuffer(body),
+      signal: AbortSignal.timeout(10_000),
     });
     
     if (!response.ok && response.status !== 201) {
@@ -365,7 +377,15 @@ Deno.serve(async (req) => {
     }
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
-    const payload: PushPayload = await req.json();
+    let payload: PushPayload;
+    try {
+      payload = await req.json();
+    } catch {
+      return new Response(
+        JSON.stringify({ error: 'Invalid JSON body' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
 
     if (!payload.user_id || !payload.title || !payload.body) {
       return new Response(
@@ -407,6 +427,7 @@ Deno.serve(async (req) => {
 
     // Prepare the push message payload
     const severity = payload.severity || 'warning';
+    const isHighUrgency = severity === 'danger' || severity === 'critical';
     const pushPayload = JSON.stringify({
       title: payload.title,
       body: payload.body,
@@ -414,7 +435,7 @@ Deno.serve(async (req) => {
       alertId: payload.alert_id,
       url: payload.url || '/alerts',
       tag: `alert-${payload.alert_id || Date.now()}`,
-      urgency: severity === 'danger' ? 'high' : 'normal',
+      urgency: isHighUrgency ? 'high' : 'normal',
       timestamp: Date.now(),
     });
 

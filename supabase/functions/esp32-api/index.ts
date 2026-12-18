@@ -144,7 +144,8 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
       const t0 = Date.now();
       let dbOk = true;
       try {
-        await supabase.from('device_tokens').select('id', { count: 'exact', head: true }).limit(1);
+        const { error: dbError } = await supabase.from('device_tokens').select('id', { count: 'exact', head: true }).limit(1);
+        if (dbError) dbOk = false;
       } catch { dbOk = false; }
       return new Response(
         JSON.stringify({
@@ -153,7 +154,7 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
           time: new Date().toISOString(),
           version: 'esp32-api-v2',
         }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        { status: dbOk ? 200 : 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
@@ -344,7 +345,8 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
     }
 
     if (req.method === 'GET' && path === 'alerts') {
-      const limit = parseInt(url.searchParams.get('limit') || '20');
+      const parsed = parseInt(url.searchParams.get('limit') || '20', 10);
+      const limit = Number.isFinite(parsed) ? Math.min(100, Math.max(1, parsed)) : 20;
       const unacknowledgedOnly = url.searchParams.get('unacknowledged') === 'true';
       return await getAlerts(supabase, userId, deviceFarmId, deviceShedId, limit, unacknowledgedOnly);
     }
@@ -409,7 +411,7 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
         device_name: device.device_name,
         farm_id: deviceFarmId,
         shed_id: deviceShedId,
-      });
+      }, gate);
     }
 
     if (req.method === 'POST' && path === 'manual-control') {
@@ -424,7 +426,7 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
         device_name: device.device_name,
         farm_id: deviceFarmId,
         shed_id: deviceShedId,
-      });
+      }, gate);
     }
 
     if (req.method === 'POST' && path === 'health') {
@@ -905,23 +907,24 @@ async function handleUpdateAge(
       .maybeSingle();
     
     let isBroilerShed = false;
-    if (activeBatchCheck?.shed_id) {
-      const { data: shed } = await supabase
-        .from('sheds')
-        .select('farm_type')
-        .eq('id', shedId)
-        .eq('farm_id', farmId)
-        .limit(1)
-        .maybeSingle();
-      isBroilerShed = shed?.farm_type === 'broiler';
-    }
-    
-    if (!isBroilerShed) {
+    const { data: shed } = await supabase
+      .from('sheds')
+      .select('farm_type')
+      .eq('id', shedId)
+      .eq('farm_id', farmId)
+      .limit(1)
+      .maybeSingle();
+    if (shed?.farm_type) {
+      isBroilerShed = shed.farm_type === 'broiler';
+    } else if (activeBatchCheck?.shed_id) {
+      isBroilerShed = true;
+    } else {
       const { data: profile } = await supabase
         .from('profiles')
         .select('farm_type')
         .eq('id', userId)
-        .single();
+        .limit(1)
+        .maybeSingle();
       isBroilerShed = profile?.farm_type === 'broiler';
     }
     
@@ -959,6 +962,10 @@ async function handleUpdateAge(
     
     if (batchError) {
       console.error('Error updating batch age:', batchError);
+      return new Response(
+        JSON.stringify({ error: 'Failed to update broiler batch age', code: 'UPDATE_FAILED' }),
+        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
     }
     
     // Log successful age update
@@ -1050,17 +1057,31 @@ async function handleDeviceStatus(
       );
     }
 
-    // Check for power failure alert
+    // Check for power failure alert (dedupe within 15 min)
     if (body.power_on === false) {
-      await supabase.from('alerts').insert({
-        user_id: userId,
-        farm_id: farmId ?? null,
-        shed_id: shedId ?? null,
-        alert_type: 'power',
-        severity: 'danger',
-        message: 'Power failure detected!',
-        message_bn: 'বিদ্যুৎ বিভ্রাট সনাক্ত হয়েছে!',
-      });
+      const fifteenMinAgoPwr = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+      let pwrDedupe = supabase
+        .from('alerts')
+        .select('id')
+        .eq('alert_type', 'power')
+        .eq('acknowledged', false)
+        .gte('created_at', fifteenMinAgoPwr)
+        .limit(1);
+      pwrDedupe = farmId ? pwrDedupe.eq('farm_id', farmId) : pwrDedupe.eq('user_id', userId);
+      if (shedId) pwrDedupe = pwrDedupe.eq('shed_id', shedId);
+      const { data: recentPwrAlert } = await pwrDedupe.maybeSingle();
+
+      if (!recentPwrAlert) {
+        await supabase.from('alerts').insert({
+          user_id: userId,
+          farm_id: farmId ?? null,
+          shed_id: shedId ?? null,
+          alert_type: 'power',
+          severity: 'danger',
+          message: 'Power failure detected!',
+          message_bn: 'বিদ্যুৎ বিভ্রাট সনাক্ত হয়েছে!',
+        });
+      }
     }
 
     return new Response(
@@ -1251,18 +1272,34 @@ async function handleDeviceState(
       healthUpdate.offline_duration_seconds = body.offline_duration_seconds;
     }
 
-    // Upsert device health (farm_id MUST be set — farm-scoped readers filter on it)
-    const { error: healthError } = await supabase
+    // Select-newest + update/insert device health (avoids broken 42P10 upsert on non-unique device_token_id)
+    const { data: existingHealth } = await supabase
       .from('device_health')
-      .upsert({
-        device_token_id: deviceTokenId,
-        user_id: userId,
-        farm_id: deviceInfo.farm_id ?? null,
-        shed_id: shedId,
-        ...healthUpdate,
-      }, {
-        onConflict: 'device_token_id'
-      });
+      .select('id')
+      .eq('device_token_id', deviceTokenId)
+      .order('last_seen_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const { error: healthError } = existingHealth?.id
+      ? await supabase
+          .from('device_health')
+          .update({
+            user_id: userId,
+            farm_id: deviceInfo.farm_id ?? null,
+            shed_id: shedId,
+            ...healthUpdate,
+          })
+          .eq('id', existingHealth.id)
+      : await supabase
+          .from('device_health')
+          .insert({
+            device_token_id: deviceTokenId,
+            user_id: userId,
+            farm_id: deviceInfo.farm_id ?? null,
+            shed_id: shedId,
+            ...healthUpdate,
+          });
 
     if (healthError) {
       console.error('Failed to update device health:', healthError);
@@ -1672,6 +1709,20 @@ async function getDeviceState(
 
     const { data: healthData } = await healthQuery.limit(1).maybeSingle();
 
+    // Get shed info first so flockType is passed into resolveHSIBands()
+    let shedName: string | null = null;
+    let shedFarmType: string | null = null;
+    if (shedId) {
+      const { data: shed } = await supabase
+        .from('sheds')
+        .select('name, name_en, farm_type')
+        .eq('id', shedId)
+        .limit(1)
+        .maybeSingle();
+      shedName = shed?.name || shed?.name_en || null;
+      shedFarmType = shed?.farm_type ?? null;
+    }
+
     // Calculate HSI if we have sensor data
     let hsi: number | null = null;
     let hsiStatus: string = 'UNKNOWN';
@@ -1691,7 +1742,8 @@ async function getDeviceState(
           .maybeSingle();
         hsiSettings = fs ?? null;
       }
-      const band = classifyHSI(hsi, resolveHSIBands(hsiSettings));
+      const flockType = shedFarmType === 'broiler' ? 'broiler' : 'layer';
+      const band = classifyHSI(hsi, resolveHSIBands(hsiSettings, flockType));
       hsiStatus = band === 'emergency' || band === 'severe'
         ? 'DANGER'
         : band === 'moderate'
@@ -1710,17 +1762,6 @@ async function getDeviceState(
       mode = 'MANUAL';
     } else {
       mode = 'AUTO';
-    }
-
-    // Get shed info
-    let shedName: string | null = null;
-    if (shedId) {
-      const { data: shed } = await supabase
-        .from('sheds')
-        .select('name, name_en')
-        .eq('id', shedId)
-        .single();
-      shedName = shed?.name || shed?.name_en || null;
     }
 
     return new Response(
@@ -1899,10 +1940,10 @@ async function assertCloudWriteAllowed(
   userId: string,
   farmId: string | null,
   shedId: string | null,
-): Promise<{ allow: boolean; reason?: string }> {
+): Promise<{ allow: boolean; reason?: string; skipFan: boolean; skipAlarm: boolean }> {
   // A token with no farm binding cannot be gated safely: deny instead of
   // falling back to a user-wide read that could read another farm's mode.
-  if (!farmId) return { allow: false, reason: 'DEVICE_UNBOUND' };
+  if (!farmId) return { allow: false, reason: 'DEVICE_UNBOUND', skipFan: true, skipAlarm: true };
   let settingsQuery = supabase
     .from('farm_settings')
     .select('automation_mode, safety_engine_enabled')
@@ -1942,7 +1983,7 @@ async function assertCloudWriteAllowed(
     alarmOverrideUntil: status?.desired_alarm_expires_at,
     emergencyActive: safety?.emergency_active === true || safety?.survival_mode === true,
   });
-  return { allow: gate.allow, reason: gate.reason };
+  return { allow: gate.allow, reason: gate.reason, skipFan: gate.skipFan, skipAlarm: gate.skipAlarm };
 }
 
 async function handleControlCommand(
@@ -1950,6 +1991,7 @@ async function handleControlCommand(
   supabase: any,
   userId: string,
   boundDevice: BoundDevice,
+  gate?: { skipFan: boolean; skipAlarm: boolean },
 ) {
   const deviceName = boundDevice.device_name || 'ESP32_LAYER_001';
   const commands: {
@@ -1965,12 +2007,13 @@ async function handleControlCommand(
   const parseValue = (val: string | boolean | undefined): boolean | null => {
     if (val === undefined) return null;
     if (typeof val === 'boolean') return val;
+    if (typeof val !== 'string') return null;
     return val.toUpperCase() === 'ON';
   };
 
-  const fanValue = parseValue(body.fan);
+  const fanValue = gate?.skipFan ? null : parseValue(body.fan);
   const lightValue = parseValue(body.light);
-  const alarmValue = parseValue(body.alarm);
+  const alarmValue = gate?.skipAlarm ? null : parseValue(body.alarm);
   const powerValue = parseValue(body.power);
 
   if (fanValue !== null) {
@@ -1987,6 +2030,7 @@ async function handleControlCommand(
   }
 
   // Handle mode - write to desired_manual_override (cloud never sets actual)
+  let modeUpdated = false;
   if (body.mode) {
     const manualOverride = body.mode === 'MANUAL';
     if (!boundDevice.farm_id) {
@@ -2007,9 +2051,16 @@ async function handleControlCommand(
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
+    modeUpdated = true;
   }
 
   if (commands.length === 0) {
+    if (modeUpdated) {
+      return new Response(
+        JSON.stringify({ success: true, mode: body.mode, commands_queued: 0 }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
     return new Response(
       JSON.stringify({ error: 'No valid control commands provided', code: 'INVALID_DATA' }),
       { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -2269,6 +2320,7 @@ async function handleManualControl(
   supabase: any,
   userId: string,
   boundDevice: BoundDevice,
+  gate?: { skipFan: boolean; skipAlarm: boolean },
 ) {
   const deviceName = boundDevice.device_name || 'ESP32_LAYER_001';
   
@@ -2276,12 +2328,13 @@ async function handleManualControl(
   const parseValue = (val: boolean | string | undefined): boolean | undefined => {
     if (val === undefined) return undefined;
     if (typeof val === 'boolean') return val;
+    if (typeof val !== 'string') return undefined;
     return val.toUpperCase() === 'ON';
   };
 
-  const fanValue = parseValue(body.fan);
+  const fanValue = gate?.skipFan ? undefined : parseValue(body.fan);
   const lightValue = parseValue(body.light);
-  const alarmValue = parseValue(body.alarm);
+  const alarmValue = gate?.skipAlarm ? undefined : parseValue(body.alarm);
   const powerValue = parseValue(body.power);
 
   // Build desired_state update (cloud writes desired only, never actual)

@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/context/AuthContext';
@@ -89,29 +89,34 @@ export function useSaveCalibration() {
     mutationFn: async (data: CalibrationData & { device_token_id?: string; shed_id?: string }) => {
       if (!user) throw new Error('Not authenticated');
 
-      const payload = {
-        ...data,
-        user_id: user.id,
-        ...(selectedFarmId ? { farm_id: selectedFarmId } : {}),
-        updated_at: new Date().toISOString(),
-      };
-
       if (data.id) {
-        // Update existing
+        if (!selectedFarmId) throw new Error('No farm selected');
+        const updatePayload = {
+          ...data,
+          farm_id: selectedFarmId,
+          updated_at: new Date().toISOString(),
+        };
         const { error } = await supabase
           .from('device_calibration')
-          .update(payload)
-          .eq('id', data.id);
+          .update(updatePayload)
+          .eq('id', data.id)
+          .eq('farm_id', selectedFarmId);
         if (error) throw error;
+        return updatePayload;
       } else {
-        // Insert new
+        if (!selectedFarmId) throw new Error('No farm selected');
+        const insertPayload = {
+          ...data,
+          user_id: user.id,
+          farm_id: selectedFarmId,
+          updated_at: new Date().toISOString(),
+        };
         const { error } = await supabase
           .from('device_calibration')
-          .insert(payload);
+          .insert(insertPayload);
         if (error) throw error;
+        return insertPayload;
       }
-
-      return payload;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['device-calibration'] });
@@ -146,6 +151,15 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
   const [testProgress, setTestProgress] = useState(0);
   const [initialTemp, setInitialTemp] = useState<number | null>(null);
   const [initialNH3, setInitialNH3] = useState<number | null>(null);
+
+  useEffect(() => {
+    setCurrentStep('dimensions');
+    setCalibrationData({});
+    setIsTestRunning(false);
+    setTestProgress(0);
+    setInitialTemp(null);
+    setInitialNH3(null);
+  }, [selectedFarmId, deviceTokenId]);
 
   // Calculate air volume and ventilation baseline
   const calculateDimensions = useCallback((length: number, width: number, height: number) => {
@@ -224,7 +238,7 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
       const { data: existingAdv } = await advSel.limit(1).maybeSingle();
 
       if (existingAdv?.id) {
-        await supabase
+        const { error: advUpdateErr } = await supabase
           .from('advanced_automation_settings')
           .update({
             heater_on_temp: defaults.heater_on_temp,
@@ -232,8 +246,9 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
             heater_enabled: true,
           })
           .eq('id', existingAdv.id);
+        if (advUpdateErr) throw advUpdateErr;
       } else {
-        await supabase
+        const { error: advInsertErr } = await supabase
           .from('advanced_automation_settings')
           .insert({
             user_id: user.id,
@@ -243,6 +258,7 @@ export function useCalibrationWizard(deviceTokenId?: string, shedId?: string) {
             heater_off_temp: defaults.heater_off_temp,
             heater_enabled: true,
           });
+        if (advInsertErr) throw advInsertErr;
       }
 
       toast({

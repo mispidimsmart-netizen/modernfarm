@@ -19,26 +19,27 @@ interface ExportArgs {
 }
 
 export async function exportSensorImpactExcel({
-  userId, selectedFarmId, farmName, language,
+  selectedFarmId, farmName, language,
   selectedSensors, selectedDevices, correlated, hourlySummary, runtime, deviceCommands,
 }: ExportArgs) {
+  if (!selectedFarmId) {
+    throw new Error(language === 'bn' ? 'ফার্ম নির্বাচন করুন' : 'Please select a farm first');
+  }
   const XLSX = await import('xlsx');
   const bn = language === 'bn';
 
-  const farmFilter = (q: any) => (selectedFarmId ? q.eq('farm_id', selectedFarmId) : q);
-
   const [eggsRes, feedRes, mortalityRes, expensesRes, incomeRes, batchesRes, weightsRes, broilerFeedRes, alertsRes, summaryRes] =
     await Promise.all([
-      farmFilter(supabase.from('egg_production').select('*').eq('user_id', userId)).order('production_date', { ascending: false }),
-      farmFilter(supabase.from('feed_consumption').select('*').eq('user_id', userId)).order('consumption_date', { ascending: false }),
-      farmFilter(supabase.from('broiler_mortality').select('*').eq('user_id', userId)).order('record_date', { ascending: false }),
-      farmFilter(supabase.from('expenses').select('*').eq('user_id', userId)).order('expense_date', { ascending: false }),
-      farmFilter(supabase.from('broiler_sales').select('*').eq('user_id', userId)).order('sale_date', { ascending: false }),
-      farmFilter(supabase.from('broiler_batches').select('*').eq('user_id', userId)).order('start_date', { ascending: false }),
-      farmFilter(supabase.from('broiler_weights').select('*').eq('user_id', userId)).order('record_date', { ascending: false }),
-      farmFilter(supabase.from('broiler_feed').select('*').eq('user_id', userId)).order('feed_date', { ascending: false }),
-      farmFilter(supabase.from('alerts').select('*').eq('user_id', userId)).order('created_at', { ascending: false }).limit(500),
-      farmFilter(supabase.from('daily_summary').select('*').eq('user_id', userId)).order('summary_date', { ascending: false }),
+      supabase.from('egg_production').select('*').eq('farm_id', selectedFarmId).order('production_date', { ascending: false }),
+      supabase.from('feed_consumption').select('*').eq('farm_id', selectedFarmId).order('consumption_date', { ascending: false }),
+      supabase.from('broiler_mortality').select('*').eq('farm_id', selectedFarmId).order('record_date', { ascending: false }),
+      supabase.from('expenses').select('*').eq('farm_id', selectedFarmId).order('expense_date', { ascending: false }),
+      supabase.from('broiler_sales').select('*').eq('farm_id', selectedFarmId).order('sale_date', { ascending: false }),
+      supabase.from('broiler_batches').select('*').eq('farm_id', selectedFarmId).order('start_date', { ascending: false }),
+      supabase.from('broiler_weights').select('*').eq('farm_id', selectedFarmId).order('record_date', { ascending: false }),
+      supabase.from('broiler_feed').select('*').eq('farm_id', selectedFarmId).order('feed_date', { ascending: false }),
+      supabase.from('alerts').select('*').eq('farm_id', selectedFarmId).order('created_at', { ascending: false }).limit(500),
+      supabase.from('daily_summary').select('*').eq('farm_id', selectedFarmId).order('summary_date', { ascending: false }),
     ]);
 
   const wb = XLSX.utils.book_new();

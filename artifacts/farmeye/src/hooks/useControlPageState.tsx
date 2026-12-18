@@ -38,7 +38,7 @@ export function useControlPageState() {
   const { language, user } = useAuth();
   const { selectedShedId } = useSelectedShed();
   const { selectedFarmId, farms, isLoading: farmsLoading } = useFarmContext();
-  const { status, setDeviceStatus } = useDeviceControl(selectedShedId);
+  const { status } = useDeviceControl(selectedShedId);
   const { data: rawDeviceStatus } = useDeviceStatus(selectedShedId);
 
   const sendCommand = useSendDeviceCommand();
@@ -117,19 +117,31 @@ export function useControlPageState() {
   const clearDesiredColumn = useCallback(async (deviceKey: string) => {
     const col = DESIRED_COL_MAP[deviceKey as keyof typeof DESIRED_COL_MAP];
     const expCol = EXPIRES_COL_MAP[deviceKey as keyof typeof EXPIRES_COL_MAP];
-    if (!col || !user) return;
-    // Farm is the tenant boundary. A user_id-only fallback would clear the
-    // override on EVERY farm of this user, so refuse to write without a farm.
-    if (!selectedFarmId) {
-      console.warn('[Control] clearDesiredColumn skipped — no farm selected');
+    if (!col || !user || !selectedFarmId) {
+      if (!selectedFarmId) console.warn('[Control] clearDesiredColumn skipped — no farm selected');
       return;
     }
-    let q = supabase
+    if (selectedShedId) {
+      await supabase
+        .from('device_status')
+        .update({ [col]: null, [expCol]: null, updated_at: new Date().toISOString() } as any)
+        .eq('farm_id', selectedFarmId)
+        .eq('shed_id', selectedShedId);
+      return;
+    }
+    const { data: rows } = await supabase
+      .from('device_status')
+      .select('id')
+      .eq('farm_id', selectedFarmId)
+      .limit(2);
+    if (!rows || rows.length !== 1) {
+      console.warn('[Control] clearDesiredColumn skipped — no shed selected for multi-shed farm');
+      return;
+    }
+    await supabase
       .from('device_status')
       .update({ [col]: null, [expCol]: null, updated_at: new Date().toISOString() } as any)
-      .eq('farm_id', selectedFarmId);
-    if (selectedShedId) q = q.eq('shed_id', selectedShedId);
-    await q;
+      .eq('id', rows[0].id);
   }, [user, selectedFarmId, selectedShedId]);
 
   // Clear transient per-shed timers and pending spinners immediately on shed/farm switch
@@ -199,7 +211,7 @@ export function useControlPageState() {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [activeTimers, language, clearDesiredColumn, setDeviceStatus, toast, sensorData.temperature, sensorData.ammonia, farmSettings?.temperature_max, farmSettings?.ammonia_max, farmSettings]);
+  }, [activeTimers, language, clearDesiredColumn, toast, sensorData.temperature, sensorData.ammonia, farmSettings?.temperature_max, farmSettings?.ammonia_max, farmSettings]);
 
   // Reconcile: when ESP32 reports actual == desired, clear the pending spinner.
   useEffect(() => {
@@ -384,23 +396,42 @@ export function useControlPageState() {
     const desiredCol = DESIRED_COL_MAP[pendingDevice.device];
     const expCol = EXPIRES_COL_MAP[pendingDevice.device];
 
-    if (desiredCol && expCol && user) {
-      let q = supabase
-        .from('device_status')
-        .update({
-          [desiredCol]: targetValue,
-          [expCol]: new Date(endTime).toISOString(),
-          updated_at: new Date().toISOString(),
-        } as any);
-      if (selectedFarmId) q = q.eq('farm_id', selectedFarmId);
-      else q = q.eq('user_id', user.id);
-      if (selectedShedId) q = q.eq('shed_id', selectedShedId);
-      await q;
+    if (desiredCol && expCol && user && selectedFarmId) {
+      const patch = {
+        [desiredCol]: targetValue,
+        [expCol]: new Date(endTime).toISOString(),
+        updated_at: new Date().toISOString(),
+      } as any;
+      if (selectedShedId) {
+        await supabase
+          .from('device_status')
+          .update(patch)
+          .eq('farm_id', selectedFarmId)
+          .eq('shed_id', selectedShedId);
+      } else {
+        const { data: rows } = await supabase
+          .from('device_status')
+          .select('id')
+          .eq('farm_id', selectedFarmId)
+          .limit(2);
+        if (!rows || rows.length !== 1) {
+          toast({
+            title: language === 'bn' ? 'শেড নির্বাচন করুন' : 'Select a shed',
+            description: language === 'bn'
+              ? 'একাধিক শেডের ফার্মে প্রথমে শেড নির্বাচন করতে হবে'
+              : 'Select a specific shed before starting a timer',
+            variant: 'destructive',
+          });
+          setPendingDevice(null);
+          setTimerDialogOpen(false);
+          return;
+        }
+        await supabase.from('device_status').update(patch).eq('id', rows[0].id);
+      }
     }
 
     sendCommand.mutate({ commandType: cmdType, commandValue: targetValue, shedId: selectedShedId || undefined });
 
-    setDeviceStatus({ [pendingDevice.device]: targetValue });
     markPending(pendingDevice.device, targetValue);
 
     setActiveTimers(prev => ({
@@ -440,6 +471,8 @@ export function useControlPageState() {
       const isOutOfRange = !boundedOverride.isWithinBioLimits(currentTemp);
       void (supabase.from('farm_audit_logs') as any).insert({
         user_id: user?.id,
+        farm_id: selectedFarmId,
+        shed_id: selectedShedId ?? null,
         action_type: 'override_requested',
         action_category: 'safety_override',
         severity: isOutOfRange ? 'critical' : 'warning',
@@ -448,8 +481,6 @@ export function useControlPageState() {
           override_reason: reason || 'No reason provided',
           target_temp: currentTemp,
           is_out_of_range: isOutOfRange,
-          farm_id: selectedFarmId,
-          shed_id: selectedShedId,
         },
       });
       setActiveTimers({});
@@ -458,16 +489,28 @@ export function useControlPageState() {
     }
 
     const newMode = enabled ? 'AUTO' : 'MANUAL';
-    setAutomationMode.mutate({ mode: newMode, shedId: selectedShedId });
-
-    toast({
-      title: enabled
-        ? (language === 'bn' ? '🟢 অটোমেশন চালু' : '🟢 Automation Enabled')
-        : (language === 'bn' ? '🔴 অটোমেশন বন্ধ' : '🔴 Automation Disabled'),
-      description: enabled
-        ? (language === 'bn' ? 'সব ডিভাইস এখন অটোমেশনের নিয়ন্ত্রণে' : 'All devices now under automation control')
-        : (language === 'bn' ? 'সতর্কতা: আপনি ম্যানুয়াল কন্ট্রোলে আছেন' : 'Warning: You are in manual control'),
-    });
+    setAutomationMode.mutate(
+      { mode: newMode, shedId: selectedShedId },
+      {
+        onSuccess: () => {
+          toast({
+            title: enabled
+              ? (language === 'bn' ? '🟢 অটোমেশন চালু' : '🟢 Automation Enabled')
+              : (language === 'bn' ? '🔴 অটোমেশন বন্ধ' : '🔴 Automation Disabled'),
+            description: enabled
+              ? (language === 'bn' ? 'সব ডিভাইস এখন অটোমেশনের নিয়ন্ত্রণে' : 'All devices now under automation control')
+              : (language === 'bn' ? 'সতর্কতা: আপনি ম্যানুয়াল কন্ট্রোলে আছেন' : 'Warning: You are in manual control'),
+          });
+        },
+        onError: (err: Error) => {
+          toast({
+            title: language === 'bn' ? 'মোড পরিবর্তন ব্যর্থ' : 'Failed to change mode',
+            description: err.message,
+            variant: 'destructive',
+          });
+        },
+      }
+    );
   };
 
   const hasTemporaryOverrides = Object.keys(activeTimers).length > 0;

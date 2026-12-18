@@ -56,8 +56,18 @@ export function FirmwareModeSection({ language, t, firmwareMode, setFirmwareMode
                 {t.otaMode}
                 <TooltipProvider>
                   <Tooltip>
-                    <TooltipTrigger>
-                      <Info className="h-3 w-3 text-muted-foreground" />
+                    <TooltipTrigger asChild>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                        }}
+                        className="inline-flex items-center cursor-help"
+                      >
+                        <Info className="h-3 w-3 text-muted-foreground" />
+                      </span>
                     </TooltipTrigger>
                     <TooltipContent className="max-w-xs">
                       <p>

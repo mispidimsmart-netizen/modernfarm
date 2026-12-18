@@ -26,12 +26,14 @@ export async function getFlockInfo(farmId: string | null): Promise<FlockInfo | n
 
 async function logAgeEvent(
   userId: string,
+  farmId: string,
   severity: 'info' | 'warning',
   category: 'safety' | 'farm',
   metadata: Record<string, unknown>,
 ) {
   await (supabase.from('farm_audit_logs') as any).insert({
     user_id: userId,
+    farm_id: farmId,
     action_type: 'age_override_event',
     action_category: category,
     severity,
@@ -50,7 +52,7 @@ export async function upsertFlockInfo(
     const newAgeDays = patch.age_weeks * 7;
 
     if (patch.age_weeks < 0 || patch.age_weeks > LAYER_MAX_WEEKS) {
-      await logAgeEvent(userId, 'warning', 'safety', {
+      await logAgeEvent(userId, farmId, 'warning', 'safety', {
         submitted_age_weeks: patch.age_weeks,
         submitted_age_days: newAgeDays,
         rejection_reason: `outside_layer_range_0_${LAYER_MAX_WEEKS}_weeks`,
@@ -73,7 +75,7 @@ export async function upsertFlockInfo(
         : Infinity;
 
       if (ageDeltaWeeks > MAX_WEEK_JUMP && hoursSinceUpdate < JUMP_WINDOW_HOURS) {
-        await logAgeEvent(userId, 'warning', 'safety', {
+        await logAgeEvent(userId, farmId, 'warning', 'safety', {
           submitted_age_weeks: patch.age_weeks,
           current_age_weeks: currentFlock.age_weeks,
           delta_weeks: ageDeltaWeeks,
@@ -86,7 +88,7 @@ export async function upsertFlockInfo(
       }
     }
 
-    await logAgeEvent(userId, 'info', 'farm', { new_age_weeks: patch.age_weeks, accepted: true });
+    await logAgeEvent(userId, farmId, 'info', 'farm', { new_age_weeks: patch.age_weeks, accepted: true });
   }
 
   // One flock row per FARM (unique index on farm_id) — a multi-farm owner must

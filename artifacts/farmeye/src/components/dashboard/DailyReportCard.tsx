@@ -35,22 +35,22 @@ export function DailyReportCard() {
   const today = farmToday();
   const yesterday = daysAgoDate(1);
 
-  // Fetch today's and yesterday's summary
+  // Fetch today's and yesterday's summary (farm-scoped)
   const { data: summaries } = useQuery({
-    queryKey: ['daily-summary', user?.id, today],
+    queryKey: ['daily-summary', user?.id, scopeFarmId, today],
     queryFn: async () => {
-      if (!user) return null;
+      if (!user || !scopeFarmId) return null;
       const { data, error } = await supabase
         .from('daily_summary')
         .select('*')
-        .eq('user_id', user.id)
+        .eq('farm_id', scopeFarmId)
         .in('summary_date', [today, yesterday])
         .order('summary_date', { ascending: false });
       
       if (error) throw error;
       return data as DailySummary[];
     },
-    enabled: !!user,
+    enabled: !!user && !!scopeFarmId,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -144,7 +144,7 @@ export function DailyReportCard() {
               {language === 'bn' ? 'তাপমাত্রা' : 'Temperature'}
             </div>
             <div className="font-semibold">
-              {sensorStats?.minTemp !== null && sensorStats?.maxTemp !== null
+              {sensorStats?.minTemp != null && sensorStats?.maxTemp != null
                 ? `${sensorStats.minTemp.toFixed(0)}° - ${sensorStats.maxTemp.toFixed(0)}°C`
                 : 'N/A'
               }

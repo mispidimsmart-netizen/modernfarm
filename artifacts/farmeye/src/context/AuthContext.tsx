@@ -241,6 +241,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = async () => {
     await supabase.auth.signOut();
+    try {
+      localStorage.removeItem('farmeye-query-cache-v1');
+      window.dispatchEvent(new CustomEvent('farmeye-auth-signout'));
+    } catch {
+      // Ignore storage/window errors in non-browser tests
+    }
   };
 
   return (

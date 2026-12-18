@@ -7,6 +7,7 @@ import { useRealtimeSensorData, useRealtimeDeviceStatus } from '@/hooks/useRealt
 import { useHeatStressAutomation } from '@/hooks/useHeatStressAutomation';
 import { useSelectedShed } from '@/hooks/useSheds';
 import { useAllDeviceHealth } from '@/hooks/useDeviceHealth';
+import { isDeviceOnline as isHealthOnline } from '@/lib/deviceFreshness';
 
 type FarmState = 'normal' | 'adjusting' | 'cooling' | 'cooling_needed' | 'emergency' | 'emergency_no_action' | 'manual_hot' | 'sensor_fail' | 'purge';
 
@@ -107,10 +108,10 @@ export function StateExplanationHeader() {
   const { selectedShedId } = useSelectedShed();
   const { data: deviceHealth } = useAllDeviceHealth();
 
-  const isAnyDeviceOnline = (deviceHealth || []).some((d) => {
-    if (!d.is_online || !d.last_seen_at) return false;
-    return Date.now() - new Date(d.last_seen_at).getTime() < 2 * 60 * 1000;
-  });
+  const scopedHealth = selectedShedId
+    ? (deviceHealth || []).filter((d) => d.shed_id === selectedShedId)
+    : (deviceHealth || []);
+  const isAnyDeviceOnline = scopedHealth.some((d) => isHealthOnline(d));
 
   const hsiResult = useHeatStressAutomation({
     temperature: sensorData.temperature,

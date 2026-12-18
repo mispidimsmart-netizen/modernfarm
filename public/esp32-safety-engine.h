@@ -71,7 +71,7 @@ inline unsigned long _safeElapsed(unsigned long now, unsigned long since) {
 #define NH3_FAN_TRIGGER_PPM          25.0f     // → INV-8: forced ventilation (matches v10)
 #define NH3_LETHAL_PPM               50.0f     // → INV-8: forced ventilation + alarm
 #define CLOUD_OFFLINE_TIMEOUT_MS     60000     // 60s → offline autonomous
-#define WDT_TIMEOUT_SEC              10
+#define WDT_TIMEOUT_SEC              20
 #define RELAY_ACTIVE_LOW             LOW
 
 // ─── ACTUATOR EFFECT VALIDATION ───
@@ -122,6 +122,7 @@ struct SafetyArbiterResult {
   bool forceFanOn;           // INV-1, INV-7: fan MUST be on
   bool forceHeaterOff;       // INV-1: heater MUST be off (overheat)
   bool forceHeaterOn;        // INV-2: heater MUST be on (cold)
+  bool forceAlarmOn;         // HARD_FLOOR, INV-2, INV-7, INV-8: alarm MUST be on
   bool sensorSurvivalMode;   // INV-7: no reliable sensor data
   bool survivalHeatActive;   // INV-2: bounded heat during reboot lockout
   bool broodingPulseActive;  // INV-7: open-loop heater pulse for chicks
@@ -234,7 +235,7 @@ public:
     heaterPin = -1;
     alarmPin = -1;
     
-    lastResult = {false, false, false, false, false, false, false, "INIT"};
+    lastResult = {false, false, false, false, false, false, false, false, "INIT"};
   }
 
   // ─── INIT ───
@@ -329,7 +330,7 @@ public:
     _fullSafetyEnabled = enabled;
     _hardFloorOnlyActive = false; // clear 40-42C hysteresis latch across mode transitions
     lastArbiterTick = 0; // do not return a stale full-safety decision after opt-out
-    lastResult = {false, false, false, false, false, false, false, "NORMAL"};
+    lastResult = {false, false, false, false, false, false, false, false, "NORMAL"};
     backendSafetyActive = false;
   }
 
@@ -348,7 +349,7 @@ public:
     lastArbiterTick = now;
     
     // Start fresh
-    SafetyArbiterResult result = {false, false, false, false, false, false, false, "NORMAL"};
+    SafetyArbiterResult result = {false, false, false, false, false, false, false, false, "NORMAL"};
     
     // ── Update worst-case sensors ──
     updateWorstCase(temperature, temp2, dht2ok);
@@ -359,6 +360,7 @@ public:
       _hardFloorOnlyActive = safetyHardFloorNext(_hardFloorOnlyActive, temperature, temp2, dht2ok);
       if (_hardFloorOnlyActive) {
         result.forceFanOn = true;
+        result.forceAlarmOn = true;
         result.safetyActive = true;
         result.reason = "HARD_FLOOR_42C";
         _directWriteRelay(fanPin, true);
@@ -394,6 +396,7 @@ public:
       if (broodingHeat) {
         result.broodingPulseActive = true;
         result.forceHeaterOn = true;
+        result.forceAlarmOn = true;
         result.reason = "INV7_BROODING_PULSE";
         _directWriteRelay(heaterPin, true);
         _setAlarm(true);
@@ -438,6 +441,7 @@ public:
       result.reason = "INV8_NH3_HIGH";
       _directWriteRelay(fanPin, true);
       if (ammonia >= NH3_LETHAL_PPM && !rebootSafety.nh3AlertsMuted) {
+        result.forceAlarmOn = true;
         _setAlarm(true);
         Serial.printf("[ARBITER] INV-8: NH3 %.1f ppm ≥ %.1f → vent + ALARM\n",
                       ammonia, NH3_LETHAL_PPM);
@@ -464,6 +468,7 @@ public:
         allowed = _survivalHeatTick(now);
         if (allowed) {
           result.survivalHeatActive = true;
+          result.forceAlarmOn = true;
           _setAlarm(true);
         }
       } else {
@@ -483,6 +488,7 @@ public:
       _survivalHeatReset();
       if (heatingTemp < LETHAL_TEMP_LOW && !trustForHeating) {
         result.forceHeaterOff = true;
+        result.forceAlarmOn = true;
         result.safetyActive = true;
         result.reason = "SENSOR_IMPLAUSIBLE_NO_HEAT";
         _directWriteRelay(heaterPin, false);
@@ -525,6 +531,18 @@ public:
         _directWriteRelay(heaterPin, false);
         _heaterRunning = false;
         _heaterStoppedAt = now;
+      }
+    }
+    if (!result.forceHeaterOn && _heaterStoppedAt != 0) {
+      if (_safeElapsed(now, _heaterStoppedAt) < (HEATER_COOLDOWN_SEC * 1000UL)) {
+        result.forceHeaterOff = true;
+        result.safetyActive = true;
+        if (!result.reason || strcmp(result.reason, "NORMAL") == 0) {
+          result.reason = "HEATER_COOLDOWN";
+        }
+        _directWriteRelay(heaterPin, false);
+      } else {
+        _heaterStoppedAt = 0;
       }
     }
     
@@ -710,7 +728,7 @@ public:
       return _safeElapsed(now, _heaterStartedAt) < (HEATER_MAX_CONTINUOUS_SEC * 1000UL);
     }
     if (_heaterStoppedAt > 0) {
-      return _safeElapsed(now, _heaterStoppedAt) > (HEATER_COOLDOWN_SEC * 1000UL);
+      return _safeElapsed(now, _heaterStoppedAt) >= (HEATER_COOLDOWN_SEC * 1000UL);
     }
     return true;
   }
@@ -732,7 +750,7 @@ public:
   // ─── OTA SAFETY GATE ───
   // OTA must call this in its download loop to maintain safety.
   // Returns true if OTA must abort immediately.
-  bool otaSafetyCheck(float currentTemp, bool sensorValid) {
+  bool otaSafetyCheck(float currentTemp, bool sensorValid, float coldTemp = NAN) {
     if (!_fullSafetyEnabled && !_manualAbsolute) {
       _hardFloorOnlyActive = safetyHardFloorNext(_hardFloorOnlyActive, currentTemp, NAN, false);
       if (_hardFloorOnlyActive) {
@@ -752,12 +770,13 @@ public:
       _directWriteRelay(heaterPin, false);
       return true; // ABORT OTA
     }
-    if (currentTemp > LETHAL_TEMP_HIGH) {
+    if (!isnan(currentTemp) && currentTemp > LETHAL_TEMP_HIGH) {
       _directWriteRelay(fanPin, true);
       _directWriteRelay(heaterPin, false);
       return true; // ABORT OTA
     }
-    if (currentTemp < LETHAL_TEMP_LOW) {
+    float checkCold = isnan(coldTemp) ? currentTemp : coldTemp;
+    if (!isnan(checkCold) && checkCold < LETHAL_TEMP_LOW) {
       _directWriteRelay(heaterPin, true);
       // Don't abort for cold — heater is on, OTA can continue
     }
@@ -765,6 +784,7 @@ public:
   }
 
   const char* getResultReason() { return lastResult.reason; }
+  void setBroilerMode(bool isBroiler) { _isBroiler = isBroiler; }
 
 private:
   unsigned long _lastSensorUpdate;
@@ -822,7 +842,7 @@ private:
    * on a low duty cycle — returns true while the heater should be ON.
    */
   bool _broodingPulseTick(unsigned long now) {
-    if (ageValidation.lastAcceptedAge > BROODING_AGE_MAX_DAYS) {
+    if (!_isBroiler || ageValidation.lastAcceptedAge < 1 || ageValidation.lastAcceptedAge > BROODING_AGE_MAX_DAYS) {
       _broodingPulseOn = false;
       return false;
     }
@@ -872,6 +892,7 @@ private:
     digitalWrite(pin, on ? RELAY_ACTIVE_LOW : !RELAY_ACTIVE_LOW);
   }
 
+  bool _isBroiler = false;
   bool _fullSafetyEnabled = true;
   bool _hardFloorOnlyActive = false;
   bool _manualAbsolute = false;
