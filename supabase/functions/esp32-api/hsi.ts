@@ -48,11 +48,15 @@ export async function applyHSIAutomation(
   farmId?: string | null,
 ): Promise<void> {
   try {
-    let settingsQuery = supabase
+    // farm_settings / device_status / safety_status are farm-scoped: one row
+    // set per farm, owned by whoever created it. Filtering by the device
+    // owner's user_id returned nothing on org-managed or co-owned farms.
+    // user_id is only the legacy no-farm fallback (which never writes).
+    const scope = (q: any) => (farmId ? q.eq('farm_id', farmId) : q.eq('user_id', userId));
+
+    const settingsQuery = scope(supabase
       .from('farm_settings')
-      .select('hsi_automation_enabled, automation_mode, safety_engine_enabled')
-      .eq('user_id', userId);
-    if (farmId) settingsQuery = settingsQuery.eq('farm_id', farmId);
+      .select('hsi_automation_enabled, automation_mode, safety_engine_enabled'));
 
     const { data: settings } = await settingsQuery.limit(1).maybeSingle();
 
@@ -61,10 +65,8 @@ export async function applyHSIAutomation(
       .select(
         'id, mode, manual_override, desired_manual_override, shed_id, ' +
         'desired_fan_expires_at, desired_alarm_expires_at',
-      )
-      .eq('user_id', userId);
-
-    if (farmId) deviceQuery = deviceQuery.eq('farm_id', farmId);
+      );
+    deviceQuery = scope(deviceQuery);
     if (shedId) deviceQuery = deviceQuery.eq('shed_id', shedId);
 
     const { data: deviceStatus } = await deviceQuery.limit(1).maybeSingle();
@@ -73,9 +75,8 @@ export async function applyHSIAutomation(
     // assumed false, or the cloud keeps writing desired_* during an emergency.
     let esmQuery = supabase
       .from('safety_status')
-      .select('emergency_active, survival_mode')
-      .eq('user_id', userId);
-    if (farmId) esmQuery = esmQuery.eq('farm_id', farmId);
+      .select('emergency_active, survival_mode');
+    esmQuery = scope(esmQuery);
     if (shedId) esmQuery = esmQuery.eq('shed_id', shedId);
     const { data: safety } = await esmQuery.limit(1).maybeSingle();
 
@@ -144,7 +145,6 @@ export async function applyHSIAutomation(
     let updateQuery = supabase
       .from('device_status')
       .update(updates)
-      .eq('user_id', userId)
       .eq('farm_id', farmId);
 
     if (shedId) updateQuery = updateQuery.eq('shed_id', shedId);

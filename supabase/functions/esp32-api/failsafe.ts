@@ -75,8 +75,15 @@ export async function handleFailsafeSync(
       );
     }
 
-    // 1. Save sensor data if provided
-    if (body.temperature !== undefined && body.humidity !== undefined) {
+    // 1. Save sensor data if provided.
+    // When the board reports a sensor fault its temperature/humidity are the
+    // last good (frozen) values — storing them would draw a flat, false line
+    // on the charts. The fault itself is recorded on device_health below.
+    const sensorFault = (body as { sensor_error?: unknown }).sensor_error === true;
+    if (sensorFault) {
+      console.warn(`⚠️ [failsafe-sync] sensor_error from ${device.device_name ?? device.id} — reading not stored`);
+    }
+    if (!sensorFault && body.temperature !== undefined && body.humidity !== undefined) {
       await supabase.from('sensor_readings').insert({
         user_id: userId,
         farm_id: device.farm_id,
@@ -185,6 +192,9 @@ export async function handleFailsafeSync(
       battery_percentage: body.battery_percentage ?? null,
       cached_settings_version: body.cached_settings_version ?? 0,
     };
+    if (sensorFault) {
+      healthUpdate.last_error_message = 'SENSOR_ERROR: board reported a sensor fault; reading not stored';
+    }
 
     // Upsert device health
     const { data: existingHealth } = await supabase
@@ -238,20 +248,35 @@ export async function handleFailsafeSync(
       shedFarmType = profile?.farm_type || 'layer';
     }
 
+    // Two sheds of one farm can hold flocks of different ages. Use the row of
+    // this device's shed when one exists; otherwise fall back to the farm-wide
+    // lookup (rows saved without a shed, or single-shed farms).
+    // deno-lint-ignore no-explicit-any
+    const shedFirst = async (build: (shedFilter: (q: any) => any) => PromiseLike<{ data: any }>) => {
+      if (device.shed_id) {
+        // deno-lint-ignore no-explicit-any
+        const own = await build((q: any) => q.eq('shed_id', device.shed_id));
+        if (own.data) return own.data;
+      }
+      // deno-lint-ignore no-explicit-any
+      const farmWide = await build((q: any) => q);
+      return farmWide.data ?? null;
+    };
+
     // 🐔 4c. Bird age for the device display / age-based automation.
     // Broiler → active broiler batch start_date.
     // Layer   → active layer batch (start_date + age_at_start_weeks), else flock_info.age_weeks.
     let broilerAgeDays = 1;
     let birdAgeDays = 1;
     if (shedFarmType === 'broiler') {
-      const { data: activeBatch } = await supabase
+      const activeBatch = await shedFirst((shedFilter) => shedFilter(supabase
         .from('broiler_batches')
         .select('start_date')
         .eq('farm_id', device.farm_id)
-        .eq('status', 'active')
+        .eq('status', 'active'))
         .order('start_date', { ascending: false })
         .limit(1)
-        .single();
+        .maybeSingle());
       
       if (activeBatch?.start_date) {
         const startDate = new Date(activeBatch.start_date);
@@ -261,14 +286,14 @@ export async function handleFailsafeSync(
       }
       birdAgeDays = broilerAgeDays;
     } else {
-      const { data: layerBatch } = await supabase
+      const layerBatch = await shedFirst((shedFilter) => shedFilter(supabase
         .from('layer_batches')
         .select('start_date, age_at_start_weeks')
         .eq('farm_id', device.farm_id)
-        .eq('status', 'active')
+        .eq('status', 'active'))
         .order('start_date', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle());
 
       let ageWeeks: number | null = null;
       if (layerBatch?.start_date) {
@@ -276,11 +301,13 @@ export async function handleFailsafeSync(
         const weeksElapsed = Math.max(0, Math.floor((Date.now() - startMs) / (7 * 86400000)));
         ageWeeks = (layerBatch.age_at_start_weeks ?? 0) + weeksElapsed;
       } else {
-        const { data: flock } = await supabase
+        const flock = await shedFirst((shedFilter) => shedFilter(supabase
           .from('flock_info')
           .select('age_weeks')
-          .eq('farm_id', device.farm_id)
-          .maybeSingle();
+          .eq('farm_id', device.farm_id))
+          .order('updated_at', { ascending: false })
+          .limit(1)
+          .maybeSingle());
         ageWeeks = flock?.age_weeks ?? null;
       }
 
@@ -292,10 +319,15 @@ export async function handleFailsafeSync(
 
 
     // 5. Get lighting schedule
+    // lighting_schedule has no shed column (one schedule per farm). Take the
+    // newest row so a duplicate can never turn this into a query error that
+    // silently drops the schedule from the response.
     const { data: lightingSchedule } = await supabase
       .from('lighting_schedule')
       .select('*')
       .eq('farm_id', device.farm_id)
+      .order('updated_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     // 6. Get automation rules

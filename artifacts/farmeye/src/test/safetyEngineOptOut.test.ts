@@ -122,6 +122,28 @@ describe('AUTO safety OFF — only 42°C fan + alarm', () => {
     expect(ino).toContain('if (cmdApplied) recordAppliedCommand(cri);');
   });
 
+  it('keeps a refusal terminal when its failure ACK was lost', () => {
+    expect(ino).toContain('else if (cri.length() > 0) recordAppliedCommand(String("!") + cri);');
+    const replay = ino.indexOf('isCommandAlreadyApplied(String("!") + cri)');
+    expect(replay).toBeGreaterThan(-1);
+    expect(ino.slice(replay, replay + 260)).toContain('sendCommandAck(id, lease, false, "safety_arbiter_rejected");');
+    // The refusal check runs before the "already applied" success replay.
+    expect(replay).toBeLessThan(ino.indexOf('if (cri.length() > 0 && isCommandAlreadyApplied(cri))'));
+  });
+
+  it('skips the power-recovery purge while the safety engine is OFF', () => {
+    const start = ino.indexOf('void startPowerRecoveryPurge(unsigned long outageDuration) {');
+    const body = ino.slice(start, ino.indexOf('purgeActive = true;', start));
+    expect(body).toContain('if (!safetyEngineEnabled) {');
+    expect(body).toContain('return;');
+  });
+
+  it('restores the latest accepted operator choice when the 42°C floor releases', () => {
+    expect(ino).toContain('if (floorOwned) { floorFanIntent = value; floorSpeedIntent = relayTarget.fanSpeed; }');
+    expect(ino).toContain('if (floorOwned) floorAlarmIntent = value;');
+    expect(ino).not.toContain('static bool floorOwned');
+  });
+
   it('closes the setup hotspot only once the new WiFi is confirmed', () => {
     expect(ino).toContain('if (wifiPortalActive) stopWifiPortal("new_wifi_confirmed");');
   });

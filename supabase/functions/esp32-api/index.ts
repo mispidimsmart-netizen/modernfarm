@@ -16,6 +16,8 @@ import {
 import { handlePowerStatus, getPowerOutages, type PowerStatusPayload } from "./power.ts";
 import { handleFailsafeSync } from "./failsafe.ts";
 import { evaluateModeGate } from "../_shared/mode-precedence.ts";
+import { classifyHSI, resolveHSIBands } from "../_shared/hsi-bands.ts";
+import { isVersionNewer, meetsMinimumVersion } from "../_shared/semver.ts";
 import { handleSensorData, handleSensorBatch, handleQualityUpdate, type SensorPayload } from "./sensors.ts";
 import {
   getSettings,
@@ -335,7 +337,7 @@ async function handleEsp32Request(req: Request, obs: ObsCtx & { supabase?: any }
     }
 
     if (req.method === 'POST' && path === 'automation-rules') {
-      return await createAutomationRule(bodyData, supabase, userId);
+      return await createAutomationRule(bodyData, supabase, userId, deviceFarmId ?? null);
     }
 
     if (req.method === 'GET' && path === 'lighting-schedule') {
@@ -1060,6 +1062,8 @@ async function handleDeviceStatus(
     if (body.power_on === false) {
       await supabase.from('alerts').insert({
         user_id: userId,
+        farm_id: farmId ?? null,
+        shed_id: shedId ?? null,
         alert_type: 'power',
         severity: 'danger',
         message: 'Power failure detected!',
@@ -1434,9 +1438,10 @@ async function checkOTAUpdate(supabase: any, userId: string, currentVersion: str
       );
     }
 
-    // Simple version comparison (assumes semantic versioning)
-    const isNewer = firmware.version > currentVersion;
-    const meetsMinVersion = !firmware.min_firmware_version || currentVersion >= firmware.min_firmware_version;
+    // Numeric version comparison — string comparison ranked 8.9.10 below 8.9.2.
+    const isNewer = isVersionNewer(firmware.version, currentVersion);
+    const meetsMinVersion = !firmware.min_firmware_version ||
+      meetsMinimumVersion(currentVersion, firmware.min_firmware_version);
 
     if (!isNewer || !meetsMinVersion) {
       return new Response(
@@ -1656,7 +1661,27 @@ async function getDeviceState(
     
     if (sensorData) {
       hsi = calculateHSI(sensorData.temperature, sensorData.humidity);
-      hsiStatus = hsi > 40 ? 'DANGER' : hsi >= 35 ? 'HIGH_STRESS' : hsi >= 30 ? 'MILD_STRESS' : 'NORMAL';
+      // calculateHSI() returns a THI-style value (≈65–100), so the bands must
+      // be the farm's configured ones — the same classification sensors.ts and
+      // the V8 firmware use. Response labels are unchanged.
+      let hsiSettings: Record<string, unknown> | null = null;
+      if (farmId) {
+        const { data: fs } = await supabase
+          .from('farm_settings')
+          .select('hsi_mild_threshold, hsi_moderate_threshold, hsi_severe_threshold, hsi_emergency_threshold')
+          .eq('farm_id', farmId)
+          .limit(1)
+          .maybeSingle();
+        hsiSettings = fs ?? null;
+      }
+      const band = classifyHSI(hsi, resolveHSIBands(hsiSettings));
+      hsiStatus = band === 'emergency' || band === 'severe'
+        ? 'DANGER'
+        : band === 'moderate'
+          ? 'HIGH_STRESS'
+          : band === 'mild'
+            ? 'MILD_STRESS'
+            : 'NORMAL';
     }
 
     // Determine mode - check BOTH manual_override and desired_manual_override
@@ -1777,14 +1802,27 @@ async function getDesiredStateFlat(
 
     let isBroilerBrooding = false;
     if (farmType === 'broiler') {
-      const { data: batch } = await supabase
-        .from('broiler_batches')
-        .select('start_date')
-        .eq('user_id', userId)
-        .eq('status', 'active')
-        .order('start_date', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      // Farm + shed scoped: a user_id-only lookup could read another farm's
+      // batch. Shed-specific batch first, farm-level batch as fallback.
+      let batch: { start_date?: string | null } | null = null;
+      if (farmId) {
+        const activeBatch = () => supabase
+          .from('broiler_batches')
+          .select('start_date')
+          .eq('farm_id', farmId)
+          .eq('status', 'active')
+          .order('start_date', { ascending: false })
+          .limit(1);
+        if (shedId) {
+          const { data } = await activeBatch().eq('shed_id', shedId).maybeSingle();
+          batch = data ?? null;
+        }
+        if (!batch) {
+          const q = shedId ? activeBatch().is('shed_id', null) : activeBatch();
+          const { data } = await q.maybeSingle();
+          batch = data ?? null;
+        }
+      }
       if (batch?.start_date) {
         const ageDays = Math.max(
           1,
@@ -2051,7 +2089,49 @@ const VALID_DEVICES = ['fan', 'light', 'alarm'];
 const VALID_ACTIONS = ['fan_on', 'fan_off', 'light_on', 'light_off', 'alarm_on', 'alarm_off'];
 
 
-async function createAutomationRule(body: AutomationRulePayload, supabase: any, userId: string) {
+async function createAutomationRule(
+  body: AutomationRulePayload,
+  supabase: any,
+  userId: string,
+  deviceFarmId: string | null = null,
+) {
+  // Rules are farm-scoped. A bound device may only create rules for its own
+  // farm; an unbound (legacy) token must name a farm its owner can access.
+  const requestedFarmId = typeof (body as { farm_id?: unknown }).farm_id === 'string'
+    ? ((body as { farm_id?: string }).farm_id as string)
+    : null;
+  if (requestedFarmId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedFarmId)) {
+    return new Response(
+      JSON.stringify({ error: 'farm_id must be a valid UUID', code: 'INVALID_DATA' }),
+      { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    );
+  }
+  if (deviceFarmId && requestedFarmId && requestedFarmId !== deviceFarmId) {
+    return new Response(
+      JSON.stringify({ error: 'Device is not bound to this farm', code: 'FARM_ACCESS_DENIED' }),
+      { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    );
+  }
+  const ruleFarmId = deviceFarmId ?? requestedFarmId;
+  if (!ruleFarmId) {
+    return new Response(
+      JSON.stringify({ error: 'farm_id required: device is not bound to a farm', code: 'DEVICE_UNBOUND' }),
+      { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    );
+  }
+  if (!deviceFarmId) {
+    const { data: allowed, error: accessError } = await supabase.rpc('can_manage_farm', {
+      _user_id: userId,
+      _farm_id: ruleFarmId,
+    });
+    if (accessError || allowed !== true) {
+      return new Response(
+        JSON.stringify({ error: 'No access to this farm', code: 'FARM_ACCESS_DENIED' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+  }
+
   // Normalize simplified format to standard format
   const sensor = body.condition_sensor || body.parameter;
   const operator = body.condition_operator || body.condition;
@@ -2133,6 +2213,7 @@ async function createAutomationRule(body: AutomationRulePayload, supabase: any, 
     .from('automation_rules')
     .insert({
       user_id: userId,
+      farm_id: ruleFarmId,
       name: name.trim(),
       condition_sensor: sensor,
       condition_operator: operator,

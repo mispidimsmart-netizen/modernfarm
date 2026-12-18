@@ -168,6 +168,11 @@ bool safetyEngineEnabled = true;            // AUTO OFF: only 42°C fan + alarm 
 #define HARD_FLOOR_HYST_C    2.0f           // turn off fan only after dropping 2°C below floor
 #define LEGACY_HMAC_COMPATIBILITY_GATE true // v8 secret_version=0 devices remain online during rollout
 bool hardFloorActive = false;
+// AUTO + safety OFF: what the operator wants for fan/alarm while the 42°C
+// floor holds them ON. Restored on release; updated by every accepted command
+// so a newer operator choice is never replaced by a stale snapshot.
+bool floorOwned = false, floorFanIntent = false, floorAlarmIntent = false;
+String floorSpeedIntent = "OFF";
 // Cached config persistence — survives WiFi outage & reboot
 #define NVS_SAFETY_NS         "safety_cfg"
 #define NVS_SAFETY_KEY        "se_enabled"
@@ -1914,6 +1919,7 @@ bool forceApplyManualRelay(String type, bool value) {
     fanOn = value; fanSpeed = relayTarget.fanSpeed;
     digitalWrite(FAN_RELAY_PIN, value ? LOW : HIGH);
     lastFanChangeTime = millis();
+    if (floorOwned) { floorFanIntent = value; floorSpeedIntent = relayTarget.fanSpeed; }
   } else if (type == "light") {
     relayTarget.light = value;
     targetBrightness = value ? 100 : 0;
@@ -1932,6 +1938,7 @@ bool forceApplyManualRelay(String type, bool value) {
     relayTarget.alarm = value; alarmOn = value;
     digitalWrite(ALARM_RELAY_PIN, value ? LOW : HIGH);
     lastAlarmChangeTime = millis();
+    if (floorOwned) floorAlarmIntent = value;
   } else if (type == "circulation_fan") {
     relayTarget.circulationFan = value; circulationFanOn = value;
     digitalWrite(CIRCULATION_RELAY_PIN, value ? LOW : HIGH);
@@ -2164,8 +2171,6 @@ void automationEngineTick() {
 
   // AUTO + safety OFF: operator intents and lighting schedule only.
   // Snapshot fan/alarm intent for release; never switch the heater here.
-  static bool floorOwned = false, floorFanIntent = false, floorAlarmIntent = false;
-  static String floorSpeedIntent = "OFF";
   if (!safetyEngineEnabled) {
     emergencySurvivalMode = false;
     purgeActive = false;
@@ -2884,6 +2889,12 @@ void startPowerRecoveryPurge(unsigned long outageDuration) {
   // MANUAL ABSOLUTE (engine OFF): power-recovery purge is automation — skipped.
   if (manualAbsolute()) {
     Serial.println("⏭️ [MANUAL] Power recovery purge skipped — operator keeps full control");
+    return;
+  }
+  // AUTO + safety OFF: only the 42°C floor may move relays. The purge would
+  // set fan/heater/fogger targets that nothing clears afterwards.
+  if (!safetyEngineEnabled) {
+    Serial.println("⏭️ [SAFETY OFF] Power recovery purge skipped — only 42°C protection active");
     return;
   }
   purgeActive = true;
@@ -4125,6 +4136,15 @@ void checkCommands() {
         // Lease token proves this ACK belongs to the dispatch we just received.
         String lease = cmd["lease_token"] | "";
 
+        // A refusal is terminal: if its failure ACK was lost and the cloud
+        // re-delivers the command, repeat the refusal — never execute it later
+        // just because conditions changed in the meantime.
+        if (cri.length() > 0 && isCommandAlreadyApplied(String("!") + cri)) {
+          Serial.printf("⏭️  [IDEMPOTENT] Repeat refusal for cmd %s\n", cri.c_str());
+          sendCommandAck(id, lease, false, "safety_arbiter_rejected");
+          continue;
+        }
+
         // Phase 3: idempotency — if already applied, skip execution but still ACK
         if (cri.length() > 0 && isCommandAlreadyApplied(cri)) {
           Serial.printf("⏭️  [IDEMPOTENT] Skip already-applied cmd %s\n", cri.c_str());
@@ -4253,6 +4273,8 @@ void checkCommands() {
           sendCommandAck(id, lease, cmdApplied, cmdApplied ? "" : "safety_arbiter_rejected");
           // Only applied commands may be replayed as successful.
           if (cmdApplied) recordAppliedCommand(cri);
+          // Refusals are stored under a "!" marker and replayed as failures.
+          else if (cri.length() > 0) recordAppliedCommand(String("!") + cri);
         }
       }
     }

@@ -42,3 +42,12 @@ Deno.test("provider ambiguity is terminal and no unsupported key is assumed", as
     }
   }
 });
+Deno.test("quiet hours use farm time, never the runtime clock", async () => {
+  const source = await Deno.readTextFile(functionPath);
+  if (source.includes(".getHours()") || source.includes(".getMinutes()")) {
+    throw new Error("dispatcher must not read the UTC runtime clock for quiet hours");
+  }
+  if (!source.includes('from "../_shared/farm-time.ts"')) {
+    throw new Error("dispatcher must use the shared Asia/Dhaka quiet-hours helper");
+  }
+});

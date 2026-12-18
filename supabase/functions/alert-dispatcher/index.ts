@@ -3,6 +3,9 @@
 // across enabled channels (push / SMS / WhatsApp), respecting quiet hours and cooldown.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+// Quiet hours are farmer wall-clock times: compare in Asia/Dhaka, not the
+// edge runtime's UTC clock.
+import { isInQuietHours } from "../_shared/farm-time.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -29,16 +32,6 @@ function normalizeSeverity(value: unknown): "critical" | "warning" {
   return severity === "danger" || severity === "critical" || severity === "high"
     ? "critical"
     : "warning";
-}
-
-function isInQuietHours(start?: string | null, end?: string | null): boolean {
-  if (!start || !end) return false;
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  const cur = `${hh}:${mm}`;
-  if (start <= end) return cur >= start && cur <= end;
-  return cur >= start || cur <= end; // wrap around midnight
 }
 
 async function claimDelivery(

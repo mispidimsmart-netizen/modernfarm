@@ -387,9 +387,13 @@ async function executeAutomationForShed(
   }
   base.farm_id = farm_id;
 
-  let settingsQuery = supabase.from('farm_settings').select('*').eq('user_id', user_id);
-  if (farm_id) settingsQuery = settingsQuery.eq('farm_id', farm_id);
-  const { data: settings } = await settingsQuery.maybeSingle();
+  // farm_settings is one row per farm — scope by farm_id so org-managed and
+  // co-owned farms resolve. user_id is only the legacy no-farm fallback.
+  let settingsQuery = supabase.from('farm_settings').select('*');
+  settingsQuery = farm_id
+    ? settingsQuery.eq('farm_id', farm_id)
+    : settingsQuery.eq('user_id', user_id);
+  const { data: settings } = await settingsQuery.limit(1).maybeSingle();
 
   if (!settings) return { ...base, skipped_reason: 'SETTINGS_NOT_FOUND' };
   // MODE-01: mode gating happens once, below, through the shared precedence
@@ -856,7 +860,7 @@ Deno.serve(async (req) => {
       // Step 2: Get all active sheds
       let shedsQuery = supabase
         .from('sheds')
-        .select('id, name')
+        .select('id, name, farm_id')
         .eq('user_id', user_id)
         .eq('is_active', true);
       if (bodyFarmId) shedsQuery = shedsQuery.eq('farm_id', bodyFarmId);
@@ -867,11 +871,18 @@ Deno.serve(async (req) => {
       // without evaluating a single rule (silent no-op).
       const shedResults = [];
       for (const shed of sheds || []) {
-        const { data: health } = await supabase
+        const shedFarmId: string | null = shed.farm_id ?? bodyFarmId ?? null;
+        let shedHealthQuery = supabase
           .from('device_health')
           .select('is_online, failsafe_mode')
-          .eq('user_id', user_id)
-          .eq('shed_id', shed.id)
+          .eq('shed_id', shed.id);
+        shedHealthQuery = shedFarmId
+          ? shedHealthQuery.eq('farm_id', shedFarmId)
+          : shedHealthQuery.eq('user_id', user_id);
+        // Newest report wins — a replaced board leaves an older row behind.
+        const { data: health } = await shedHealthQuery
+          .order('last_seen_at', { ascending: false })
+          .limit(1)
           .maybeSingle();
 
         if (!health?.is_online || health?.failsafe_mode) {
@@ -890,6 +901,7 @@ Deno.serve(async (req) => {
         const result = await executeAutomationForShed(supabase, {
           user_id,
           shed_id: shed.id,
+          farm_id: shedFarmId,
         });
         shedResults.push({
           shed_id: shed.id,
