@@ -41,6 +41,10 @@ export interface FailsafeSyncPayload {
   free_memory?: number;
   cpu_temperature?: number;
   battery_percentage?: number;
+
+  // Physical GPIO button mode toggle (board -> cloud)
+  mode_change_source?: string;
+  requested_automation_mode?: 'AUTO' | 'MANUAL';
 }
 
 export async function handleFailsafeSync(
@@ -121,6 +125,30 @@ export async function handleFailsafeSync(
       deviceStatusUpdate.manual_override = (body as any).manual_override;
     } else if (typeof (body as any).manual_override_active === 'boolean') {
       deviceStatusUpdate.manual_override = (body as any).manual_override_active;
+    }
+
+    // Physical button (GPIO 32) pressed on the board: sync farm_settings.automation_mode
+    // immediately so the web/mobile app reflects MANUAL/AUTO without fighting the board.
+    const physicalButtonMode =
+      body.mode_change_source === 'physical_button' &&
+      (body.requested_automation_mode === 'MANUAL' || body.requested_automation_mode === 'AUTO')
+        ? body.requested_automation_mode
+        : null;
+
+    if (physicalButtonMode) {
+      const buttonManual = physicalButtonMode === 'MANUAL';
+      const { error: modeUpdateErr } = await supabase
+        .from('farm_settings')
+        .update({ automation_mode: physicalButtonMode, updated_at: now })
+        .eq('farm_id', device.farm_id);
+      if (modeUpdateErr) {
+        console.error(`⚠️ [failsafe-sync] Failed to sync physical button mode:`, modeUpdateErr);
+      } else {
+        console.log(`🔘 [failsafe-sync] Physical button synced farm ${device.farm_id} mode → ${physicalButtonMode}`);
+      }
+      deviceStatusUpdate.manual_override = buttonManual;
+      deviceStatusUpdate.desired_manual_override = buttonManual;
+      deviceStatusUpdate.mode = physicalButtonMode;
     }
 
     // Safety override from device
@@ -249,8 +277,8 @@ export async function handleFailsafeSync(
     }
 
     // Two sheds of one farm can hold flocks of different ages. Use the row of
-    // this device's shed when one exists; otherwise fall back to the farm-wide
-    // lookup (rows saved without a shed, or single-shed farms).
+    // this device's shed when one exists; otherwise fall back strictly to
+    // un-shed (farm-wide) rows so Shed 2 never inherits Shed 1's active batch.
     // deno-lint-ignore no-explicit-any
     const shedFirst = async (build: (shedFilter: (q: any) => any) => PromiseLike<{ data: any }>) => {
       if (device.shed_id) {
@@ -259,7 +287,7 @@ export async function handleFailsafeSync(
         if (own.data) return own.data;
       }
       // deno-lint-ignore no-explicit-any
-      const farmWide = await build((q: any) => q);
+      const farmWide = await build((q: any) => q.is('shed_id', null));
       return farmWide.data ?? null;
     };
 

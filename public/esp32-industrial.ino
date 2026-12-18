@@ -1,6 +1,6 @@
 /*
  * ╔═══════════════════════════════════════════════════════════════════════╗
- * ║  SMART FARM - INDUSTRIAL CONTROLLER v8.9.2-manual-absolute            ║
+ * ║  SMART FARM - INDUSTRIAL CONTROLLER v8.9.3-manual-absolute            ║
  * ║  Single Authority State Machine Architecture                          ║
  * ╠═══════════════════════════════════════════════════════════════════════╣
  * ║  DESIGN PRINCIPLES:                                                    ║
@@ -150,7 +150,7 @@ inline bool intervalPassed(unsigned long now, unsigned long since, unsigned long
 }
 
 // --- Firmware ---
-const char* FIRMWARE_VERSION = "8.9.2-manual-absolute";
+const char* FIRMWARE_VERSION = "8.9.3-manual-absolute";
 
 // Production safety: never energize AC relays during boot.
 // Use a separate bench-test sketch for relay/channel verification.
@@ -173,6 +173,8 @@ bool hardFloorActive = false;
 // so a newer operator choice is never replaced by a stale snapshot.
 bool floorOwned = false, floorFanIntent = false, floorAlarmIntent = false;
 String floorSpeedIntent = "OFF";
+// MANUAL mode siren snapshot (module-level so mode switches reset cleanly)
+bool sirenForced = false, snapAlarm = false;
 // Cached config persistence — survives WiFi outage & reboot
 #define NVS_SAFETY_NS         "safety_cfg"
 #define NVS_SAFETY_KEY        "se_enabled"
@@ -529,6 +531,7 @@ int thermalImplausibleCount = 0;
 // --- Worst-Case Sensor Values ---
 float worstCaseMaxTemp = 25.0f;
 float worstCaseMinTemp = 25.0f;
+bool worstCaseTempFresh = false;
 
 // --- Sensor State ---
 float temperature = 25.0f, humidity = 60.0f, ammonia = 0.0f;
@@ -589,6 +592,7 @@ bool manualCommandPending = false;      // Bypass relay protection for manual co
 
 // --- Manual Overrides ---
 bool localManualOverride = false;
+bool localModeChangePending = false;   // true when physical GPIO button toggled mode, awaiting cloud ACK
 // v8.8.0: MANUAL mode is ALWAYS absolute — the safety engine has no role in
 // manual. The board never touches relays in manual; only the siren reacts.
 inline bool manualAbsolute() { return localManualOverride; }
@@ -1195,6 +1199,7 @@ float readTempFiltered() {
   if (!isnan(a1) && !isnan(a2)) {
     worstCaseMaxTemp = max(a1, a2);  // Use MAX for cooling/overheat decisions
     worstCaseMinTemp = min(a1, a2);  // Use MIN for heating decisions
+    worstCaseTempFresh = true;
     
     // ═══ FIX #4: DHT22 Cross-Validation Alert ═══
     // If two sensors differ by 3°C+, one may be faulty or misplaced
@@ -1210,8 +1215,9 @@ float readTempFiltered() {
     
     return (a1 + a2) / 2.0f;
   }
-  if (!isnan(a1)) { worstCaseMaxTemp = a1; worstCaseMinTemp = a1; return a1; }
-  if (!isnan(a2)) { worstCaseMaxTemp = a2; worstCaseMinTemp = a2; return a2; }
+  if (!isnan(a1)) { worstCaseMaxTemp = a1; worstCaseMinTemp = a1; worstCaseTempFresh = true; return a1; }
+  if (!isnan(a2)) { worstCaseMaxTemp = a2; worstCaseMinTemp = a2; worstCaseTempFresh = true; return a2; }
+  worstCaseTempFresh = false;
   return NAN;
 }
 
@@ -1640,6 +1646,7 @@ void requestLight(int brightness)      { if (manualAbsolute()) return; targetBri
 void persistModeState() {
   preferences.begin(NVS_MODE_NS, false);
   preferences.putBool("manual",  localManualOverride);
+  preferences.putBool("mode_dirty", localModeChangePending);
   preferences.putBool("r_fan",   relayTarget.fan);
   preferences.putString("r_fspd", relayTarget.fanSpeed);
   preferences.putBool("r_heat",  relayTarget.heater);
@@ -1679,6 +1686,7 @@ void loadPersistedModeState() {
   preferences.begin(NVS_MODE_NS, true);
   bool hasKey = preferences.isKey("manual");
   bool manual = preferences.getBool("manual", false);
+  bool modeDirty = preferences.getBool("mode_dirty", false);
   bool rFan   = preferences.getBool("r_fan", false);
   String rSpd = preferences.getString("r_fspd", "OFF");
   bool rHeat  = preferences.getBool("r_heat", false);
@@ -1696,6 +1704,7 @@ void loadPersistedModeState() {
   }
 
   localManualOverride = manual;
+  localModeChangePending = modeDirty;
   if (manual) {
     // Restore exactly what the operator left running before the outage.
     relayTarget.fan = rFan;  relayTarget.fanSpeed = rFan ? rSpd : "OFF";
@@ -2122,6 +2131,9 @@ void automationEngineTick() {
   //   (হার্ড ফ্লোর ফ্যান, ESM, হিটার ভেটো) বিপদ-অবস্থায় রিলেতে কাজ করে।
   // ═══════════════════════════════════════════════════════════════
   if (localManualOverride) {
+    // Leaving AUTO + !safetyEngineEnabled clears any pending 42°C floor snapshot
+    // so stale intents can never be restored later.
+    floorOwned = false;
     // Only expire per-device manual flags; no automation runs.
     if (fanManualOverride && fanManualTime > 0 && (millis() - fanManualTime >= MANUAL_OVERRIDE_TIMEOUT)) {
       fanManualOverride = false; fanManualTime = 0;
@@ -2148,8 +2160,6 @@ void automationEngineTick() {
                      currentState >= STATE_DANGER;
 
     // Siren is the only automatic output in manual mode.
-    static bool sirenForced = false;
-    static bool snapAlarm = false;
     if (dangerNow && !sirenForced) {
       snapAlarm = relayTarget.alarm;
       sirenForced = true;
@@ -2166,6 +2176,7 @@ void automationEngineTick() {
     return;  // ম্যানুয়াল — সাইরেন ছাড়া আর কোনো অটোমেশন/সুরক্ষা হস্তক্ষেপ নেই
 
   }
+  sirenForced = false;
 
 
 
@@ -2174,8 +2185,9 @@ void automationEngineTick() {
   if (!safetyEngineEnabled) {
     emergencySurvivalMode = false;
     purgeActive = false;
-    hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature,
-      worstCaseMaxTemp + farmConfig.tempOffset, dht2Available);
+    bool floorT2Ok = dht2Available && worstCaseTempFresh;
+    float floorT2 = floorT2Ok ? (worstCaseMaxTemp + farmConfig.tempOffset) : NAN;
+    hardFloorActive = safetyHardFloorNext(hardFloorActive, temperature, floorT2, floorT2Ok);
     if (hardFloorActive) {
       if (!floorOwned) {
         floorFanIntent = relayTarget.fan;
@@ -3397,6 +3409,10 @@ void syncWithCloud() {
   doc["hsi"] = currentHSI;
   doc["failsafe_mode"] = failsafeMode;
   doc["manual_override"] = localManualOverride;   // hardware-confirmed Auto/Manual mode
+  if (localModeChangePending) {
+    doc["mode_change_source"] = "physical_button";
+    doc["requested_automation_mode"] = localManualOverride ? "MANUAL" : "AUTO";
+  }
   doc["sensor_error"] = sensorErrorMode;
   doc["farm_profile"] = farmConfig.farmType;
   doc["farm_type"] = getFarmTypeStr();
@@ -3815,7 +3831,16 @@ void handleCloudResponse(String response) {
   if (doc.containsKey("automation_mode")) {
     String cloudMode = doc["automation_mode"] | "AUTO";
     bool shouldBeManual = (cloudMode == "MANUAL");
-    if (shouldBeManual != localManualOverride) {
+    if (localModeChangePending) {
+      if (shouldBeManual == localManualOverride) {
+        localModeChangePending = false;
+        persistModeState();
+        Serial.printf("🔘☁️ [SYNC] Physical button mode (%s) confirmed by cloud\n", cloudMode.c_str());
+      } else {
+        Serial.printf("⏳ [SYNC] Waiting for cloud to adopt physical button mode (%s; cloud=%s)\n",
+          localManualOverride ? "MANUAL" : "AUTO", cloudMode.c_str());
+      }
+    } else if (shouldBeManual != localManualOverride) {
       bool wasManual = localManualOverride;
       localManualOverride = shouldBeManual;
       if (localManualOverride) {
@@ -3965,7 +3990,7 @@ void fetchConfig() {
   lastConfigSyncMs = millis();
 
   // Mode from /config is a secondary source — /sync automation_mode is primary
-  if (doc.containsKey("mode")) {
+  if (!localModeChangePending && doc.containsKey("mode")) {
     String cloudMode = doc["mode"] | "AUTO";
     bool shouldBeManual = (cloudMode == "MANUAL");
     if (shouldBeManual != localManualOverride) {
@@ -4227,6 +4252,7 @@ void checkCommands() {
           // Full manual mode stops comfort automation only. The hard floor,
           // arbiter and emergency survival paths remain active.
           localManualOverride = value;
+          localModeChangePending = false;
           manualCommandPending = false;
           if (value) {
             Serial.println("✅ MANUAL OVERRIDE ACTIVATED (full manual control enabled)");
@@ -5853,12 +5879,11 @@ void callBackendSafetyEngine() {
 void recordForensicEntry(String eventType, String eventDetail) {
   if (!wifiConnected) return; // Only log when online (offline entries handled by offline buffer)
   
-  HTTPClient http;
+  HTTPClient &http = cloudHttp;
   String url = String(API_URL) + "/forensic-log";
-  http.begin(url);
+  cloudHttpBegin(url, 3000);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("x-device-token", activeDeviceToken.c_str());
-  http.setTimeout(3000);
   esp_task_wdt_reset();
 
   DynamicJsonDocument doc(2048);
@@ -6277,7 +6302,8 @@ void loop() {
   safetyEngine.setManualAbsolute(manualAbsolute());
   safetyEngine.arbiterTick(temperature, humidity, ammonia,
     !sensorErrorMode, fanOn, heaterOn,
-    safetyEngineEnabled ? temperature2 : worstCaseMaxTemp + farmConfig.tempOffset, dht2Available);
+    safetyEngineEnabled ? temperature2 : ((dht2Available && worstCaseTempFresh) ? (worstCaseMaxTemp + farmConfig.tempOffset) : NAN),
+    safetyEngineEnabled ? dht2Available : (dht2Available && worstCaseTempFresh));
 
   // --- Sensor Manager (read all sensors, filter, validate) ---
   if (intervalPassed(now, lastSensorRead, SENSOR_READ_INTERVAL)) {
@@ -6302,7 +6328,8 @@ void loop() {
   safetyEngine.setManualAbsolute(manualAbsolute());
   safetyEngine.arbiterTick(temperature, humidity, ammonia,
     !sensorErrorMode, fanOn, heaterOn,
-    safetyEngineEnabled ? temperature2 : worstCaseMaxTemp + farmConfig.tempOffset, dht2Available);
+    safetyEngineEnabled ? temperature2 : ((dht2Available && worstCaseTempFresh) ? (worstCaseMaxTemp + farmConfig.tempOffset) : NAN),
+    safetyEngineEnabled ? dht2Available : (dht2Available && worstCaseTempFresh));
 
   // --- Relay Manager (single hardware write point) ---
   relayManagerApply();
@@ -6413,7 +6440,10 @@ void loop() {
   if (!btnPressed && btnWasPressed) { btnWasPressed = false; }
   if (btnPressed && btnWasPressed && safeElapsed(now, btnPressStart) >= 3000) {
     localManualOverride = !localManualOverride;
-    if (!localManualOverride) {
+    if (localManualOverride) {
+      floorOwned = false;
+    } else {
+      sirenForced = false;
       fanManualOverride = false; fanManualTime = 0;
       heaterManualOverride = false; heaterManualTime = 0;
       foggerManualOverride = false; foggerManualTime = 0;
@@ -6423,8 +6453,10 @@ void loop() {
       lightSchedule.manualOverride = false; lightManualOverrideTime = 0;
       fadeInProgress = false;
     }
-    Serial.printf("🔘 Manual Override: %s\n", localManualOverride ? "ON" : "OFF");
+    localModeChangePending = true;
+    Serial.printf("🔘 Manual Override: %s (queued for cloud sync)\n", localManualOverride ? "ON" : "OFF");
     persistModeState();   // sticky across reboot / outage
+    lastCloudSyncAttempt = 0; // trigger immediate syncWithCloud() if WiFi is up
     btnWasPressed = false;
   }
 

@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useFarmContext } from '@/context/FarmContext';
 import { toast } from 'sonner';
 import { isDeviceOnline as isDeviceOnlineFresh } from '@/lib/deviceFreshness';
+import { classifyCommandRow, formatCommandRejectionMessage } from '@/lib/commandAck';
 
 type CommandType = 'fan' | 'light' | 'alarm' | 'heater' | 'manual_override' | 'stop_automation' | 'circulation_fan' | 'fogger' | 'ceiling_fan' | 'sprinkler';
 
@@ -252,15 +253,48 @@ export function useSendDeviceCommand() {
         }
       };
 
+      const retryAction = {
+        label: isBn ? 'আবার চেষ্টা' : 'Retry',
+        // Reuse the same idempotency key: retrying delivery must not
+        // enqueue a second actuator command.
+        onClick: () => retryLastCommand({
+          ...variables,
+          clientRequestId: result?.clientRequestId,
+        }),
+      };
+
       const pollOnce = async () => {
         let executed = false;
         if (commandId) {
           const { data: cmd } = await supabase
             .from('device_commands')
-            .select('executed')
+            .select('executed, failed_at, failure_reason')
             .eq('id', commandId)
             .maybeSingle();
-          executed = !!cmd?.executed;
+          const outcome = classifyCommandRow(cmd as any);
+          if (outcome.kind === 'rejected') {
+            try {
+              await supabase
+                .from('device_command_log')
+                .update({
+                  status: 'failed',
+                  error_message: outcome.reason || 'Command rejected by device',
+                } as never)
+                .eq('command_id', commandId);
+              queryClient.invalidateQueries({ queryKey: ['device-command-log'] });
+            } catch (logErr) {
+              console.warn('[useDeviceCommands] failed to log command rejection', logErr);
+            }
+            queryClient.invalidateQueries({ queryKey: ['device_status'] });
+            const { title, allowRetry } = formatCommandRejectionMessage(name, outcome.reason, language);
+            if (!allowRetry) {
+              toast.warning(title, { id: ackToastId, duration: 10000 });
+            } else {
+              toast.error(title, { id: ackToastId, duration: 10000, action: retryAction });
+            }
+            return;
+          }
+          executed = outcome.kind === 'executed';
         }
 
         let actual: boolean | null = null;
@@ -421,16 +455,6 @@ export function useSendDeviceCommand() {
           } catch (logErr) {
             console.warn('[useDeviceCommands] failed to log command failure', logErr);
           }
-
-          const retryAction = {
-            label: isBn ? 'আবার চেষ্টা' : 'Retry',
-            // Reuse the same idempotency key: retrying delivery must not
-            // enqueue a second actuator command.
-            onClick: () => retryLastCommand({
-              ...variables,
-              clientRequestId: result?.clientRequestId,
-            }),
-          };
 
           if (isOffline) {
             toast.error(

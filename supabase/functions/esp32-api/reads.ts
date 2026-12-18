@@ -49,11 +49,10 @@ export async function getSettings(supabase: any, farmId: string) {
   );
 }
 
-export async function getAutomationRules(supabase: any, userId: string, farmId: string) {
+export async function getAutomationRules(supabase: any, _userId: string, farmId: string) {
   const { data, error } = await supabase
     .from('automation_rules')
     .select('condition_sensor, condition_operator, condition_value, action_device, action_state, enabled')
-    .eq('user_id', userId)
     .eq('farm_id', farmId)
     .eq('enabled', true);
 
@@ -70,12 +69,13 @@ export async function getAutomationRules(supabase: any, userId: string, farmId: 
   );
 }
 
-export async function getLightingSchedule(supabase: any, userId: string, farmId: string) {
+export async function getLightingSchedule(supabase: any, _userId: string, farmId: string) {
   const { data, error } = await supabase
     .from('lighting_schedule')
     .select('start_time, end_time, total_hours, manual_override, gradual_enabled, fade_in_minutes, fade_out_minutes, min_brightness, max_brightness')
-    .eq('user_id', userId)
     .eq('farm_id', farmId)
+    .order('updated_at', { ascending: false })
+    .limit(1)
     .maybeSingle();
 
   if (error) {
@@ -106,23 +106,21 @@ export async function getLightingSchedule(supabase: any, userId: string, farmId:
 // Command delivery & ACK handlers live in ./commands.ts
 
 
-export async function getLatestSensorData(supabase: any, userId: string, farmId: string, shedId: string) {
+export async function getLatestSensorData(supabase: any, _userId: string, farmId: string, shedId: string) {
   // Get latest sensor reading
   const { data: sensorData, error: sensorError } = await supabase
     .from('sensor_readings')
     .select('temperature, humidity, ammonia, water_usage, recorded_at')
-    .eq('user_id', userId)
     .eq('farm_id', farmId)
     .eq('shed_id', shedId)
     .order('recorded_at', { ascending: false })
     .limit(1)
-    .single();
+    .maybeSingle();
 
   // Get device status
   const { data: deviceStatus, error: statusError } = await supabase
     .from('device_status')
     .select('power_on, fan_on, light_on, alarm_on, manual_override, updated_at')
-    .eq('user_id', userId)
     .eq('farm_id', farmId)
     .eq('shed_id', shedId)
     .maybeSingle();
@@ -189,7 +187,7 @@ export async function getLatestSensorData(supabase: any, userId: string, farmId:
 
 export async function getAlerts(
   supabase: any,
-  userId: string,
+  _userId: string,
   farmId: string,
   shedId: string,
   limit: number,
@@ -198,7 +196,6 @@ export async function getAlerts(
   let query = supabase
     .from('alerts')
     .select('id, alert_type, severity, message, message_bn, acknowledged, created_at')
-    .eq('user_id', userId)
     .eq('farm_id', farmId)
     .eq('shed_id', shedId)
     .order('created_at', { ascending: false })
@@ -276,16 +273,16 @@ export async function getSystemStatus(
     const { data: automationRules } = await supabase
       .from('automation_rules')
       .select('id, condition_sensor, condition_operator, condition_value, action_device, action_state')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .eq('enabled', true);
 
-    // 5. Lighting Schedule
+    // 5. Lighting Schedule (farm-scoped, newest row)
     const { data: lightingSchedule } = await supabase
       .from('lighting_schedule')
       .select('*')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
+      .order('updated_at', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     // 6. Pending Commands (for specific device)
@@ -293,7 +290,6 @@ export async function getSystemStatus(
     const { data: pendingCommands } = await supabase
       .from('device_commands')
       .select('id, command_type, command_value, created_at')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .eq('device_name', targetDeviceName)
       .eq('executed', false)
@@ -313,7 +309,6 @@ export async function getSystemStatus(
     let sensorQuery = supabase
       .from('sensor_readings')
       .select('temperature, humidity, ammonia, water_usage, hsi, recorded_at')
-      .eq('user_id', userId)
       .eq('farm_id', farmId)
       .eq('shed_id', shedId)
       .order('recorded_at', { ascending: false })
@@ -479,7 +474,6 @@ export async function getAdvancedSettings(
     let query = supabase
       .from('advanced_automation_settings')
       .select('*')
-      .eq('user_id', userId)
       .eq('farm_id', farmId);
 
     if (shedId) {
@@ -620,20 +614,33 @@ export async function getAdvancedSettings(
 // ═══════════════════════════════════════════════════════════════════════════
 export async function getDeviceConfig(supabase: any, userId: string, shedId: string, farmId: string) {
   try {
+    // Two sheds can hold flocks of different ages; check shed-specific row first
+    // and fall back only to un-shed (farm-wide) rows.
+    // deno-lint-ignore no-explicit-any
+    const shedFirst = async (build: (shedFilter: (q: any) => any) => PromiseLike<{ data: any }>) => {
+      if (shedId) {
+        // deno-lint-ignore no-explicit-any
+        const own = await build((q: any) => q.eq('shed_id', shedId));
+        if (own.data) return own.data;
+      }
+      // deno-lint-ignore no-explicit-any
+      const farmWide = await build((q: any) => q.is('shed_id', null));
+      return farmWide.data ?? null;
+    };
+
     // Fetch all config sources in parallel (shed-aware)
-    const [shedRes, settingsRes, advancedRes, batchRes, deviceStatusRes, lightingRes] = await Promise.all([
+    const [shedRes, settingsRes, advancedRes, batch, deviceStatusRes, lightingRes] = await Promise.all([
       supabase.from('sheds').select('farm_type').eq('id', shedId).eq('farm_id', farmId).single(),
       supabase.from('farm_settings').select('*').eq('farm_id', farmId).maybeSingle(),
       supabase.from('advanced_automation_settings').select('*').eq('farm_id', farmId).eq('shed_id', shedId).maybeSingle(),
-      supabase.from('broiler_batches').select('start_date, current_bird_count, breed, status').eq('farm_id', farmId).eq('shed_id', shedId).eq('status', 'active').maybeSingle(),
+      shedFirst((shedFilter) => shedFilter(supabase.from('broiler_batches').select('start_date, current_bird_count, breed, status').eq('farm_id', farmId).eq('status', 'active')).order('start_date', { ascending: false }).limit(1).maybeSingle()),
       supabase.from('device_status').select('*').eq('farm_id', farmId).eq('shed_id', shedId).maybeSingle(),
-      supabase.from('lighting_schedule').select('*').eq('farm_id', farmId).eq('shed_id', shedId).maybeSingle(),
+      supabase.from('lighting_schedule').select('*').eq('farm_id', farmId).order('updated_at', { ascending: false }).limit(1).maybeSingle(),
     ]);
 
     const shedData = shedRes.data;
     const settings = settingsRes.data;
     const advanced = advancedRes.data;
-    const batch = batchRes.data;
     const deviceStatus = deviceStatusRes.data;
     const lighting = lightingRes.data;
 
@@ -649,14 +656,14 @@ export async function getDeviceConfig(supabase: any, userId: string, shedId: str
       const now = new Date();
       birdAge = Math.max(1, Math.floor((now.getTime() - startDate.getTime()) / 86400000) + 1);
     } else if (!isBroiler) {
-      const { data: layerBatch } = await supabase
+      const layerBatch = await shedFirst((shedFilter) => shedFilter(supabase
         .from('layer_batches')
         .select('start_date, age_at_start_weeks')
         .eq('farm_id', farmId)
-        .eq('status', 'active')
+        .eq('status', 'active'))
         .order('start_date', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle());
 
       let ageWeeks: number | null = null;
       if (layerBatch?.start_date) {
@@ -664,11 +671,13 @@ export async function getDeviceConfig(supabase: any, userId: string, shedId: str
         const weeksElapsed = Math.max(0, Math.floor((Date.now() - startMs) / (7 * 86400000)));
         ageWeeks = (layerBatch.age_at_start_weeks ?? 0) + weeksElapsed;
       } else {
-        const { data: flock } = await supabase
+        const flock = await shedFirst((shedFilter) => shedFilter(supabase
           .from('flock_info')
           .select('age_weeks')
-          .eq('farm_id', farmId)
-          .maybeSingle();
+          .eq('farm_id', farmId))
+          .order('updated_at', { ascending: false })
+          .limit(1)
+          .maybeSingle());
         ageWeeks = flock?.age_weeks ?? null;
       }
 

@@ -15,10 +15,11 @@ const repoHdr = readFileSync(resolve(root, '../../public/esp32-safety-engine.h')
 
 /** Body of a top-level function, from its definition to the next top-level `}`. */
 function fnBody(src: string, signature: string): string {
-  const start = src.lastIndexOf(signature);
+  const norm = src.replace(/\r\n/g, '\n');
+  const start = norm.lastIndexOf(signature);
   expect(start, signature).toBeGreaterThan(-1);
-  const end = src.indexOf('\n}\n', start);
-  return src.slice(start, end);
+  const end = norm.indexOf('\n}\n', start);
+  return norm.slice(start, end);
 }
 
 describe('v8.9.2 firmware — shipped copies', () => {
@@ -27,8 +28,8 @@ describe('v8.9.2 firmware — shipped copies', () => {
     expect(repoHdr).toBe(hdr);
   });
 
-  it('reports version 8.9.2', () => {
-    expect(ino.match(/FIRMWARE_VERSION\s*=\s*"([^"]+)"/)?.[1]).toBe('8.9.2-manual-absolute');
+  it('reports version 8.9.3', () => {
+    expect(ino.match(/FIRMWARE_VERSION\s*=\s*"([^"]+)"/)?.[1]).toBe('8.9.3-manual-absolute');
   });
 });
 
@@ -195,5 +196,46 @@ const char* FARM_ID        = "YOUR_FARM_ID";
     expect(out).toContain('const char* WIFI_SSID     = "Farm \\"A\\" \\\\ net";');
     expect(out).toContain('const char* WIFI_PASSWORD  = "p\\"a\\\\ss$&$1";');
     expect(out).toContain('const char* SHED_NAME      = "শেড \\"১\\"";');
+  });
+});
+
+describe('v8.9.3 firmware — mode leaks, dual-NAN floor, forensic TLS, physical button sync', () => {
+  const inoLf = ino.replace(/\r\n/g, '\n');
+  const tickBody = fnBody(ino, 'void automationEngineTick() {');
+
+  it('resets floorOwned inside MANUAL and keeps sirenForced at module scope', () => {
+    expect(inoLf).toContain('bool sirenForced = false, snapAlarm = false;');
+    const manualBranch = tickBody.slice(
+      tickBody.indexOf('if (localManualOverride) {'),
+      tickBody.indexOf('if (!safetyEngineEnabled) {'),
+    );
+    expect(manualBranch).toContain('floorOwned = false;');
+    expect(manualBranch).not.toContain('static bool sirenForced');
+    expect(manualBranch).toContain('}\n  sirenForced = false;');
+  });
+
+  it('clears worstCaseTempFresh when both DHT reads return NAN and gates hard floor / arbiter', () => {
+    const readTempBody = fnBody(ino, 'float readTempFiltered() {');
+    expect(readTempBody).toContain('worstCaseTempFresh = false;\n  return NAN;');
+    expect(tickBody).toContain('bool floorT2Ok = dht2Available && worstCaseTempFresh;');
+    expect(inoLf).toContain('safetyEngineEnabled ? dht2Available : (dht2Available && worstCaseTempFresh)');
+  });
+
+  it('syncs physical button (GPIO 32) mode toggles to the cloud and protects against premature overwrite', () => {
+    expect(inoLf).toContain('bool localModeChangePending = false;');
+    expect(inoLf).toContain('preferences.putBool("mode_dirty", localModeChangePending);');
+    expect(inoLf).toContain('doc["mode_change_source"] = "physical_button";');
+    expect(inoLf).toContain('doc["requested_automation_mode"] = localManualOverride ? "MANUAL" : "AUTO";');
+    expect(inoLf).toContain('if (!localModeChangePending && doc.containsKey("mode"))');
+
+    const cloudRespBody = fnBody(ino, 'void handleCloudResponse(String response) {');
+    expect(cloudRespBody).toContain('if (localModeChangePending)');
+    expect(cloudRespBody).toContain('localModeChangePending = false;');
+  });
+
+  it('routes recordForensicEntry through shared bounded cloudHttpBegin', () => {
+    const body = fnBody(ino, 'void recordForensicEntry(String eventType, String eventDetail) {');
+    expect(body).toContain('cloudHttpBegin(url, 3000);');
+    expect(body).not.toMatch(/^\s*HTTPClient http;/m);
   });
 });
