@@ -25,6 +25,7 @@
 #define SAFETY_ENGINE_H
 
 #include <Preferences.h>
+#include <string.h>
 
 // ─── SENSOR VALIDATION CHANNEL (must be before any function using it) ───
 #define SVL_MEDIAN_SIZE_H 5
