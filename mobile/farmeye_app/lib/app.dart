@@ -30,15 +30,15 @@ final _routerProvider = Provider<GoRouter>((ref) {
     routes: [
       GoRoute(
         path: '/config-error',
-        builder: (_, __) => const _MissingConfigScreen(),
+        builder: (context, state) => const _MissingConfigScreen(),
       ),
       GoRoute(
         path: '/login',
-        builder: (_, __) => const LoginScreen(),
+        builder: (context, state) => const LoginScreen(),
       ),
       GoRoute(
         path: '/worker',
-        builder: (_, __) => const WorkerKioskScreen(),
+        builder: (context, state) => const WorkerKioskScreen(),
       ),
       ShellRoute(
         builder: (context, state, child) => AppShell(
@@ -48,23 +48,23 @@ final _routerProvider = Provider<GoRouter>((ref) {
         routes: [
           GoRoute(
             path: '/dashboard',
-            builder: (_, __) => const DashboardScreen(),
+            builder: (context, state) => const DashboardScreen(),
           ),
           GoRoute(
             path: '/control',
-            builder: (_, __) => const ControlScreen(),
+            builder: (context, state) => const ControlScreen(),
           ),
           GoRoute(
             path: '/alerts',
-            builder: (_, __) => const AlertsScreen(),
+            builder: (context, state) => const AlertsScreen(),
           ),
           GoRoute(
             path: '/farm',
-            builder: (_, __) => const FarmOpsScreen(),
+            builder: (context, state) => const FarmOpsScreen(),
           ),
           GoRoute(
             path: '/settings',
-            builder: (_, __) => const SettingsScreen(),
+            builder: (context, state) => const SettingsScreen(),
           ),
         ],
       ),

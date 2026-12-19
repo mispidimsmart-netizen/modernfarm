@@ -13,10 +13,7 @@ class AlertsRepository {
         .eq('farm_id', farmId)
         .order('created_at', ascending: false)
         .limit(60);
-    return (rows as List)
-        .whereType<Map<String, dynamic>>()
-        .map(FarmAlertModel.fromJson)
-        .toList();
+    return rows.map(FarmAlertModel.fromJson).toList();
   }
 
   Future<void> acknowledgeAlert({

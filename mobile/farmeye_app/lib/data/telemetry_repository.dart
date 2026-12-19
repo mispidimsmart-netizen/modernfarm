@@ -34,10 +34,7 @@ class TelemetryRepository {
       q = q.eq('shed_id', shedId);
     }
     final rows = await q.order('recorded_at', ascending: true).limit(120);
-    return (rows as List)
-        .whereType<Map<String, dynamic>>()
-        .map(SensorReading.fromJson)
-        .toList();
+    return rows.map(SensorReading.fromJson).toList();
   }
 
   Future<DeviceStatusModel?> fetchDeviceStatus({
@@ -62,10 +59,7 @@ class TelemetryRepository {
       q = q.eq('shed_id', shedId);
     }
     final rows = await q.order('last_seen_at', ascending: false);
-    return (rows as List)
-        .whereType<Map<String, dynamic>>()
-        .map(DeviceHealthModel.fromJson)
-        .toList();
+    return rows.map(DeviceHealthModel.fromJson).toList();
   }
 
   RealtimeChannel subscribeFarmUpdates({

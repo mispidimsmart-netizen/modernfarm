@@ -49,8 +49,9 @@ class DashboardScreen extends ConsumerWidget {
       thresholds: thresholds,
     );
 
-    final sensorStale = reading?.recordedAt == null ||
-        !isFresh(reading!.recordedAt!.toUtc().toIso8601String(), sensorFreshnessThreshold);
+    final recordedAt = reading?.recordedAt;
+    final sensorStale = recordedAt == null ||
+        !isFresh(recordedAt.toUtc().toIso8601String(), sensorFreshnessThreshold);
 
     return RefreshIndicator(
       onRefresh: () => _refresh(ref),
@@ -209,19 +210,21 @@ class _ConditionHeroCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final r = reading;
+    final st = status;
     var bg = FarmColors.emerald;
     var title = s.t('খামার স্বাভাবিক আছে', 'Farm is running normally');
     var subtitle = s.t('সব প্যারামিটার নিরাপদ সীমার মধ্যে', 'All metrics within safe limits');
     var icon = Icons.check_circle_outline;
 
-    if (!hwOnline && reading == null) {
+    if (!hwOnline && r == null) {
       bg = FarmColors.offlineSlate;
       title = s.t('সেন্সর ডেটা নেই — ESP32 সংযুক্ত নয়', 'No sensor data — connect ESP32');
       subtitle = s.offline;
       icon = Icons.sensors_off;
-    } else if (reading != null &&
-        (reading.temperature > 38 ||
-            reading.ammonia > (settings?.ammoniaMax ?? 25) ||
+    } else if (r != null &&
+        (r.temperature > 38 ||
+            r.ammonia > (settings?.ammoniaMax ?? 25) ||
             hsi.level == HeatStressLevel.emergency)) {
       bg = FarmColors.danger;
       if (isManual) {
@@ -236,8 +239,8 @@ class _ConditionHeroCard extends StatelessWidget {
         );
       }
       icon = Icons.warning_amber_rounded;
-    } else if (reading != null &&
-        (reading.temperature > (settings?.temperatureMax ?? 33) ||
+    } else if (r != null &&
+        (r.temperature > (settings?.temperatureMax ?? 33) ||
             hsi.level == HeatStressLevel.severe ||
             hsi.level == HeatStressLevel.moderate)) {
       bg = FarmColors.orange;
@@ -245,14 +248,15 @@ class _ConditionHeroCard extends StatelessWidget {
           ? s.t('গরম বেশি — ম্যানুয়াল মোডে ফ্যান/ফগার দেখুন', 'Too hot — check fan/fogger in MANUAL mode')
           : s.t('গরম বেশি — ঠান্ডা করা হচ্ছে', 'Too hot — cooling in progress');
       icon = Icons.ac_unit;
-    } else if (status != null && !status!.powerOn) {
+    } else if (st != null && !st.powerOn) {
       bg = FarmColors.danger;
       title = s.t('বিদ্যুৎ বিচ্ছিন্ন (ব্যাটারি ব্যাকআপ)', 'AC Power Outage Detected');
       icon = Icons.power_off;
     }
 
-    if (reading?.recordedAt != null) {
-      final ts = DateFormat('dd MMM, hh:mm a').format(reading!.recordedAt!.toLocal());
+    final recordedAt = r?.recordedAt;
+    if (recordedAt != null) {
+      final ts = DateFormat('dd MMM, hh:mm a').format(recordedAt.toLocal());
       subtitle = sensorStale
           ? s.t('সর্বশেষ আপডেট (পুরনো): $ts', 'Last updated (stale): $ts')
           : s.t('সর্বশেষ আপডেট: $ts', 'Updated: $ts');
@@ -382,6 +386,7 @@ class _SafetySummaryCard extends StatelessWidget {
             ? s.t('স্বয়ংক্রিয় সুরক্ষা সক্রিয়', 'Automatic protections active')
             : s.t('শুধু ৪২°C হার্ড-ফ্লোর ও টাইম শিডিউল সক্রিয়', '42°C hard-floor & schedules only');
 
+    final fw = health?.firmwareVersion;
     return Card(
       child: ListTile(
         leading: Icon(
@@ -390,7 +395,7 @@ class _SafetySummaryCard extends StatelessWidget {
         ),
         title: Text('${s.safetyEngine}: ${safetyEnabled ? s.active : s.inactive}'),
         subtitle: Text(
-          '$desc${health?.firmwareVersion != null ? ' • v${health!.firmwareVersion}' : ''} (${hwOnline ? s.online : s.offline})',
+          '$desc${fw != null ? ' • v$fw' : ''} (${hwOnline ? s.online : s.offline})',
           style: const TextStyle(fontSize: 12),
         ),
       ),

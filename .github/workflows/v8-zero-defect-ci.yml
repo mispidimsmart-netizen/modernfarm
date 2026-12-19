@@ -22,7 +22,8 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: '11.10.0'
+          run_install: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,22 +40,70 @@ jobs:
         run: g++ --version
 
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: |
+          set +e
+          pnpm install --frozen-lockfile 2>&1 | tee /tmp/v8-step.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            summary=$(grep -v '^[[:space:]]*$' /tmp/v8-step.log | tail -n 30 | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::${summary}"
+            exit "$rc"
+          fi
 
       - name: Run V8 Zero-Defect Static & Mirror Guard
-        run: node scripts/v8-zero-defect-guard.mjs
+        run: |
+          set +e
+          node scripts/v8-zero-defect-guard.mjs 2>&1 | tee /tmp/v8-step.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            summary=$(grep -v '^[[:space:]]*$' /tmp/v8-step.log | tail -n 30 | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::${summary}"
+            exit "$rc"
+          fi
 
       - name: Run TypeScript typecheck
         working-directory: artifacts/farmeye
-        run: node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental false --pretty false
+        run: |
+          set +e
+          node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --incremental false --pretty false 2>&1 | tee /tmp/v8-step.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            summary=$(grep -v '^[[:space:]]*$' /tmp/v8-step.log | tail -n 30 | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::${summary}"
+            exit "$rc"
+          fi
 
       - name: Run Production Vite Build
         working-directory: artifacts/farmeye
-        run: node node_modules/vite/bin/vite.js build
+        run: |
+          set +e
+          node node_modules/vite/bin/vite.js build 2>&1 | tee /tmp/v8-step.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            summary=$(grep -v '^[[:space:]]*$' /tmp/v8-step.log | tail -n 30 | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::${summary}"
+            exit "$rc"
+          fi
 
       - name: Run Vitest Suite (including C++ g++ harness)
         working-directory: artifacts/farmeye
-        run: node node_modules/vitest/vitest.mjs run --exclude "src/test/{org-role-permissions,canonical-role-mapping,org-farms-permissions,tenant-isolation}.test.ts"
+        run: |
+          set +e
+          node node_modules/vitest/vitest.mjs run --exclude "src/test/{org-role-permissions,canonical-role-mapping,org-farms-permissions,tenant-isolation}.test.ts" 2>&1 | tee /tmp/v8-step.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            summary=$(grep -v '^[[:space:]]*$' /tmp/v8-step.log | tail -n 30 | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::${summary}"
+            exit "$rc"
+          fi
 
       - name: Run Deno Alert Dispatcher Static Tests
-        run: deno test --allow-read supabase/functions/alert-dispatcher/alert_dispatcher_static_test.ts
+        run: |
+          set +e
+          deno test --allow-read supabase/functions/alert-dispatcher/alert_dispatcher_static_test.ts 2>&1 | tee /tmp/v8-step.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            summary=$(grep -v '^[[:space:]]*$' /tmp/v8-step.log | tail -n 30 | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::${summary}"
+            exit "$rc"
+          fi

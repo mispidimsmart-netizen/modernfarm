@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../../core/i18n/app_strings.dart';
-import '../../domain/models/farm_models.dart';
+import '../core/i18n/app_strings.dart';
+import '../domain/models/farm_models.dart';
 
 class LocalStorageService {
   LocalStorageService(this._prefs);

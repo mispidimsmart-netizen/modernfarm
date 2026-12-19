@@ -38,9 +38,8 @@ class CommandRepository {
       q = q.eq('shed_id', shedId);
     }
     final rows = await q.limit(2);
-    final list = (rows as List).whereType<Map<String, dynamic>>().toList();
-    if (list.length != 1) return null;
-    return list.first['id']?.toString();
+    if (rows.length != 1) return null;
+    return rows.first['id']?.toString();
   }
 
   Future<CommandSendResult> sendActuatorCommand({

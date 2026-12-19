@@ -15,7 +15,7 @@ class RecordsRepository {
         .eq('farm_id', farmId)
         .order('production_date', ascending: false)
         .limit(30);
-    return (rows as List).whereType<Map<String, dynamic>>().toList();
+    return List<Map<String, dynamic>>.from(rows);
   }
 
   Future<List<Map<String, dynamic>>> fetchMortality(String farmId) async {
@@ -25,7 +25,7 @@ class RecordsRepository {
         .eq('farm_id', farmId)
         .order('record_date', ascending: false)
         .limit(30);
-    return (rows as List).whereType<Map<String, dynamic>>().toList();
+    return List<Map<String, dynamic>>.from(rows);
   }
 
   Future<List<Map<String, dynamic>>> fetchFeedConsumption(String farmId) async {
@@ -35,7 +35,7 @@ class RecordsRepository {
         .eq('farm_id', farmId)
         .order('consumption_date', ascending: false)
         .limit(30);
-    return (rows as List).whereType<Map<String, dynamic>>().toList();
+    return List<Map<String, dynamic>>.from(rows);
   }
 
   Future<List<Map<String, dynamic>>> fetchExpenses(String farmId) async {
@@ -45,7 +45,7 @@ class RecordsRepository {
         .eq('farm_id', farmId)
         .order('expense_date', ascending: false)
         .limit(30);
-    return (rows as List).whereType<Map<String, dynamic>>().toList();
+    return List<Map<String, dynamic>>.from(rows);
   }
 
   Future<bool> _isOnline() async {

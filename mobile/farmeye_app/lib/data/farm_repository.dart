@@ -13,10 +13,7 @@ class FarmRepository {
         .eq('is_active', true)
         .isFilter('deleted_at', null)
         .order('created_at');
-    return (rows as List)
-        .whereType<Map<String, dynamic>>()
-        .map(Farm.fromJson)
-        .toList();
+    return rows.map(Farm.fromJson).toList();
   }
 
   Future<List<Shed>> fetchSheds(String farmId) async {
@@ -25,10 +22,7 @@ class FarmRepository {
         .select('id, farm_id, name, name_en, farm_type, bird_capacity, is_active')
         .eq('farm_id', farmId)
         .order('created_at');
-    return (rows as List)
-        .whereType<Map<String, dynamic>>()
-        .map(Shed.fromJson)
-        .toList();
+    return rows.map(Shed.fromJson).toList();
   }
 
   Future<FarmSettings?> fetchFarmSettings(String farmId) async {
@@ -46,7 +40,7 @@ class FarmRepository {
     required String userId,
     required String farmId,
   }) async {
-    final results = await Future.wait([
+    final results = await Future.wait<dynamic>([
       _client.rpc('can_manage_farm', params: {'_user_id': userId, '_farm_id': farmId}),
       _client.rpc('can_change_hardware', params: {'_user_id': userId, '_farm_id': farmId}),
       _client.rpc('can_log_daily_data', params: {'_user_id': userId, '_farm_id': farmId}),
