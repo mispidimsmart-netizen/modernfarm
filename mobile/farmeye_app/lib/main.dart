@@ -13,7 +13,7 @@ Future<void> main() async {
   if (AppConfig.hasNonEmptyEnv) {
     await Supabase.initialize(
       url: AppConfig.supabaseUrl,
-      anonKey: AppConfig.supabaseAnonKey,
+      publishableKey: AppConfig.supabaseAnonKey,
     );
   }
 
